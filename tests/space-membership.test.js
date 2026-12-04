@@ -11,6 +11,8 @@ import {
   closableTabsForSpace,
   closableTabsOutsideSpace,
   fallbackSpaceAfterDelete,
+  inferWindowActiveSpace,
+  liveTabSpaceId,
   markDormantTabsOpenInOtherWindows,
   planLifecycleCleanupDeferral,
   planSpaceTabDeletion,
@@ -20,6 +22,7 @@ import {
   restoreSnapshotOwnership,
   restoreLiveSpaceOwnership,
   setLiveTabPanelTitle,
+  spaceHostWindowForActivation,
   spaceTabDeletionFingerprint,
   syncCollapsedGroupsFromChrome,
 } from '../src/shared/space-membership.js';
@@ -2976,4 +2979,94 @@ test('clears a final deleted Arc Space import marker and tolerates sparse state'
     importedAt: 3,
     afterFingerprints: {},
   });
+});
+
+test('a window reopening after a reload shows the Space that owns most of its tabs', () => {
+  const state = {
+    spaces: [{ id: 'default' }, { id: 'personal' }],
+    tabSpaces: { 11: 'personal', 12: 'default', 13: 'default', 99: 'removed-space' },
+    groupSpaces: { 5: 'default' },
+  };
+  const tabs = [
+    { id: 11, groupId: -1 },
+    { id: 12, groupId: -1 },
+    { id: 13, groupId: 5 },
+    { id: 99, groupId: -1 },
+    { id: 'snapshot:0:default:row' },
+    null,
+  ];
+  assert.equal(inferWindowActiveSpace(tabs, state, { currentSpaceId: 'personal' }), 'default');
+  assert.equal(inferWindowActiveSpace([{ id: 11, groupId: -1 }], state), 'personal');
+  // Unowned or removed-Space tabs say nothing; the panel keeps its fallback.
+  assert.equal(inferWindowActiveSpace([{ id: 50, groupId: -1 }, { id: 99, groupId: -1 }], state), '');
+  assert.equal(inferWindowActiveSpace([], {}), '');
+  assert.equal(inferWindowActiveSpace(null, null), '');
+  // A tie keeps the Space the panel is already showing.
+  const tie = [{ id: 12, groupId: -1 }, { id: 11, groupId: -1 }];
+  assert.equal(inferWindowActiveSpace(tie, state, { currentSpaceId: 'default' }), 'default');
+  assert.equal(inferWindowActiveSpace(tie, state), 'default');
+  assert.equal(inferWindowActiveSpace(tie, state, { currentSpaceId: 'personal' }), 'personal');
+  assert.equal(inferWindowActiveSpace(tie, state, {}).default, undefined);
+  // Malformed input never guesses a Space.
+  assert.equal(inferWindowActiveSpace([{ id: 12, groupId: -1 }], null), '');
+  assert.equal(inferWindowActiveSpace('not-a-list', state), '');
+  assert.equal(inferWindowActiveSpace([{ id: 12, groupId: -1 }], { ...state, spaces: [null, {}, ...state.spaces] }), 'default');
+});
+
+test('the Space owning a live tab is read from ungrouped and grouped ownership alike', () => {
+  const state = { tabSpaces: { 11: 'personal' }, groupSpaces: { 5: 'default', 6: 7 } };
+  assert.equal(liveTabSpaceId({ id: 11, groupId: -1 }, state), 'personal');
+  assert.equal(liveTabSpaceId({ id: 13, groupId: 5 }, state), 'default');
+  assert.equal(liveTabSpaceId({ id: 13, groupId: -1 }, { tabSpaces: undefined, groupSpaces: {} }), '');
+  assert.equal(liveTabSpaceId({ id: 13, groupId: -1 }, undefined), '');
+  assert.equal(liveTabSpaceId({ id: 13, groupId: 6 }, state), '');
+  assert.equal(liveTabSpaceId({ id: 'snapshot:0:default:row', groupId: -1 }, state), '');
+  assert.equal(liveTabSpaceId(null, state), '');
+});
+
+test('opening a Space hosted by another window targets that window and its active tab', () => {
+  const state = { tabSpaces: { 21: 'default', 22: 'default', 23: 'default' }, groupSpaces: {} };
+  const otherWindowTabs = [
+    { id: 21, windowId: 7, index: 1, active: false },
+    { id: 22, windowId: 7, index: 0, active: true },
+    { id: 23, windowId: 8, index: 0, active: true },
+    { id: 24, windowId: 9, index: 0, active: false },
+  ];
+  assert.deepEqual(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state, spaceId: 'default' }), {
+    windowId: 7,
+    tabId: 22,
+    tabCount: 2,
+  });
+  // Without an active tab the first one in window order is focused.
+  assert.deepEqual(spaceHostWindowForActivation({
+    tabs: [],
+    otherWindowTabs: [{ id: 21, windowId: 7, index: 3 }, { id: 22, windowId: 7, index: 1 }],
+    state,
+    spaceId: 'default',
+  }), { windowId: 7, tabId: 22, tabCount: 2 });
+  // This window already shows part of the Space: switch here as usual.
+  assert.equal(spaceHostWindowForActivation({
+    tabs: [{ id: 23, groupId: -1 }],
+    otherWindowTabs,
+    state,
+    spaceId: 'default',
+  }), null);
+  assert.equal(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state, spaceId: 'personal' }), null);
+  assert.equal(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state }), null);
+  assert.equal(spaceHostWindowForActivation(), null);
+  // A Space tab whose window is unknown hosts nothing.
+  assert.equal(spaceHostWindowForActivation({
+    tabs: [],
+    otherWindowTabs: [{ id: 21, url: 'https://page.test/' }],
+    state,
+    spaceId: 'default',
+  }), null);
+  assert.equal(spaceHostWindowForActivation({ tabs: null, otherWindowTabs: null, state: null, spaceId: 'default' }), null);
+  // Tabs without a window position still pick the first one given.
+  assert.deepEqual(spaceHostWindowForActivation({
+    tabs: [{ id: null }],
+    otherWindowTabs: [null, { id: 21, windowId: 7 }, { id: 22, windowId: 7 }],
+    state,
+    spaceId: 'default',
+  }), { windowId: 7, tabId: 21, tabCount: 2 });
 });

@@ -1312,7 +1312,8 @@ test('Ungrouped Clear is disabled when every remaining tab is pinned', async () 
     source.indexOf('function captureReviewedTabCloseTarget('),
   );
 
-  assert.match(source, /function createUngroupedSection\(group\)[\s\S]*clearableCount = clearableUngroupedTabs\(group\.tabs,[\s\S]*fileSchemeAccess: fileSchemeAccessAllowed/);
+  assert.match(source, /function createUngroupedSection\(group\)[\s\S]*clearPlan = planUngroupedClear\(group\.tabs, \{ fileSchemeAccess: fileSchemeAccessAllowed \}\)[\s\S]*clearableCount = clearPlan\.closable\.length \+ clearPlan\.dormantClosable\.length/);
+  assert.match(source, /async function clearUngroupedTabs[\s\S]*planUngroupedClear\(group\.tabs, \{[\s\S]*fileSchemeAccess: fileSchemeAccessAllowed/);
   assert.match(source, /clearButton\.disabled = clearableCount === 0/);
   assert.match(source, /Pinned or non-restorable tabs are kept/);
   assert.match(source, /async function clearUngroupedTabs[\s\S]*runGuardedDestructiveTabClose\([\s\S]*snapshotOpenSpace\(state\.activeSpaceId\)[\s\S]*removeTabsFromSpaceSnapshot\(targetSpaceId, \[/);

@@ -6,12 +6,14 @@ import {
   bindLiveTabsToSnapshot,
   claimViewSnapshotLifecycleId,
   ensureSnapshotLifecycleIds,
+  lifecycleBindingMatchesPhysicalGroup,
+  reboundSnapshotGroupIds,
   remapTabLifecycleGroupReferences,
   reduceTabLifecycleEvent,
   resolveViewSnapshotGroupId,
   sanitizeSnapshotWithLifecycleIds,
 } from '../src/shared/tab-lifecycle.js';
-import { mergeSpaceSnapshot } from '../src/shared/space-snapshot.js';
+import { mergeOpenSpaceSnapshot, mergeSpaceSnapshot } from '../src/shared/space-snapshot.js';
 
 function snapshotFixture() {
   return {
@@ -294,6 +296,99 @@ test('a unique rebound row identity replaces a stale live group identity', () =>
     () => 'group-generated-b',
     claimedGroupIds,
   ), 'group-generated-b');
+});
+
+test('only rows rebound to the stored snapshot vote for a live group identity', () => {
+  const snapshot = {
+    version: 1,
+    groups: [{
+      title: 'Ungrouped',
+      snapshotGroupId: 'group-ungrouped',
+      tabs: [{ snapshotTabId: 'tab-page', url: 'https://page.test/', title: 'Page' }],
+    }],
+  };
+  const ungrouped = {
+    key: 'ungrouped',
+    tabs: [
+      { id: 7, groupId: -1, url: 'https://page.test/' },
+      // A chrome:// page never gets a stored row, so it keeps the group id it
+      // was created with and can never be rebound.
+      { id: 8, groupId: -1, url: 'chrome://extensions/' },
+      // Same URL as the consumed row: no identity of its own.
+      { id: 9, groupId: -1, url: 'https://page.test/' },
+      // Moved into this group in Chrome after its binding was written.
+      { id: 10, groupId: -1, url: 'https://other.test/' },
+      // Saved-only row shown in the group.
+      { snapshotTabId: 'tab-saved', snapshotGroupId: 'group-ungrouped', url: 'https://saved.test/' },
+    ],
+  };
+  const existing = {
+    8: { tabId: 8, snapshotTabId: 'tab-settings', snapshotGroupId: 'group:stale-settings', groupId: -1, provisional: true },
+    10: { tabId: 10, snapshotTabId: 'tab-other', snapshotGroupId: 'group-ungrouped', groupId: 4, provisional: true },
+  };
+  const bindings = bindLiveTabsToSnapshot([ungrouped], snapshot, existing);
+  assert.deepEqual(Object.keys(bindings), ['7']);
+
+  const bound = reboundSnapshotGroupIds(ungrouped, bindings);
+  assert.deepEqual([...bound], ['group-ungrouped']);
+  assert.deepEqual([...reboundSnapshotGroupIds()], []);
+  assert.deepEqual([...reboundSnapshotGroupIds(ungrouped)], []);
+  assert.deepEqual([...reboundSnapshotGroupIds({ tabs: [{ id: 7 }, null] }, { 7: 'group-unbound' })], []);
+  assert.deepEqual([...reboundSnapshotGroupIds({ tabs: [{ id: 7 }] }, { 7: { groupId: -1 } })], []);
+
+  let generated = 0;
+  assert.equal(resolveViewSnapshotGroupId('', bound, () => {
+    generated += 1;
+    return 'group-minted';
+  }), 'group-ungrouped');
+  assert.equal(generated, 0);
+});
+
+test('the Ungrouped identity settles across refreshes beside a provisional tab', () => {
+  const created = [];
+  const createId = (kind) => {
+    const id = `${kind}:created-${created.length}`;
+    created.push(id);
+    return id;
+  };
+  const ungroupedView = (snapshotGroupId = '') => ({
+    title: 'Ungrouped',
+    snapshotGroupId,
+    tabs: [
+      { id: 7, groupId: -1, url: 'https://page.test/', title: 'Page' },
+      { id: 8, groupId: -1, url: 'chrome://extensions/', title: 'Extensions' },
+    ],
+  });
+  const existing = {
+    8: { tabId: 8, snapshotTabId: 'tab-settings', snapshotGroupId: 'group:stale-settings', groupId: -1, provisional: true },
+  };
+  const ungroupedIdOf = (snapshot) => snapshot.groups.find((group) => group.title === 'Ungrouped')?.snapshotGroupId;
+  const refresh = (storedSnapshot) => {
+    const view = [ungroupedView()];
+    const bindings = bindLiveTabsToSnapshot(view, ensureSnapshotLifecycleIds(storedSnapshot, createId), existing);
+    const boundGroupIds = reboundSnapshotGroupIds(view[0], bindings);
+    const snapshotGroupId = resolveViewSnapshotGroupId(view[0].snapshotGroupId, boundGroupIds, createId);
+    const identified = [{
+      ...ungroupedView(snapshotGroupId),
+      tabs: view[0].tabs.map((tab) => ({ ...tab, snapshotTabId: bindings[tab.id]?.snapshotTabId || tab.snapshotTabId })),
+    }];
+    return ensureSnapshotLifecycleIds(mergeOpenSpaceSnapshot(identified, storedSnapshot), createId);
+  };
+
+  const first = refresh(null);
+  assert.ok(ungroupedIdOf(first));
+  const second = refresh(first);
+  assert.equal(ungroupedIdOf(refresh(second)), ungroupedIdOf(first));
+  assert.equal(created.length, 2);
+});
+
+test('a lifecycle binding only speaks for the Chrome group its tab is physically in', () => {
+  assert.equal(lifecycleBindingMatchesPhysicalGroup({ groupId: -1 }, { groupId: -1 }), true);
+  assert.equal(lifecycleBindingMatchesPhysicalGroup({ groupId: 4 }, { groupId: 4 }), true);
+  assert.equal(lifecycleBindingMatchesPhysicalGroup({ groupId: -1 }, { groupId: 4 }), false);
+  assert.equal(lifecycleBindingMatchesPhysicalGroup({}, { groupId: 4 }), false);
+  assert.equal(lifecycleBindingMatchesPhysicalGroup({ groupId: 4 }, {}), false);
+  assert.equal(lifecycleBindingMatchesPhysicalGroup(null, null), false);
 });
 
 test('view lifecycle identities are claimed once even when stale bindings are duplicated', () => {

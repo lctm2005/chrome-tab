@@ -136,6 +136,7 @@ import {
   SHARED_STATE_LOCK_NAME,
   STORAGE_KEY,
   WINDOW_STATE_KEY,
+  windowHasActiveSpaceMapping,
 } from './src/shared/state.js';
 import {
   persistStoragePair,
@@ -174,14 +175,15 @@ import {
   bindLiveTabsToSnapshot,
   claimViewSnapshotLifecycleId,
   ensureSnapshotLifecycleIds,
+  lifecycleBindingMatchesPhysicalGroup,
   planStaleLifecycleBindingHeal,
+  reboundSnapshotGroupIds,
   remapTabLifecycleGroupReferences,
   reduceTabLifecycleEvent,
   resolveViewSnapshotGroupId,
   sanitizeSnapshotWithLifecycleIds,
 } from './src/shared/tab-lifecycle.js';
 import {
-  clearableUngroupedTabs,
   combineDuplicateTagMergePlans,
   comparableSnapshotUrl,
   dropTemporarySnapshotGroups,
@@ -189,6 +191,7 @@ import {
   isUngroupedSnapshotGroup,
   mergeDuplicateSnapshotTags,
   mergeOpenSpaceSnapshot,
+  planUngroupedClear,
   removeSnapshotTabs,
   retitleSnapshotGroup,
   sanitizeSpaceSnapshot,
@@ -218,6 +221,7 @@ import {
   captureLiveSpaceOwnership,
   cleanupMissingEntities,
   fallbackSpaceAfterDelete,
+  inferWindowActiveSpace,
   markDormantTabsOpenInOtherWindows,
   planLifecycleCleanupDeferral,
   planSpaceTabDeletion,
@@ -227,6 +231,7 @@ import {
   restoreSnapshotOwnership,
   restoreLiveSpaceOwnership,
   setLiveTabPanelTitle,
+  spaceHostWindowForActivation,
   spaceTabDeletionFingerprint,
   syncCollapsedGroupsFromChrome,
   tabBelongsToSpace as entityBelongsToSpace,
@@ -332,6 +337,9 @@ let panelWindowEventsBound = false;
 let panelWindowRebindTask = Promise.resolve();
 let fileSchemeAccessAllowed = false;
 let windowSpaceState = { activeSpaceIds: {} };
+// True while the session mapping holds no Space for this window (it is wiped
+// on extension reload): tabs load first so the window can reclaim its own.
+let panelWindowSpaceMappingPending = false;
 let durableActiveSpaceId = '';
 let selectedTabIds = new Set();
 let selectionAnchorTabId = null;
@@ -606,7 +614,10 @@ async function loadState(options = {}) {
   const load = async () => {
     const synchronized = await syncStateFromStorage({ windowBinding: options.windowBinding });
     if (synchronized === false) return false;
-    return saveState({ windowBinding: options.windowBinding });
+    return saveState({
+      windowBinding: options.windowBinding,
+      persistWindowState: !panelWindowSpaceMappingPending,
+    });
   };
   if (options.stateLocked) return load();
   return withSharedStateLock(load);
@@ -639,6 +650,11 @@ async function syncStateFromStorage(options = {}) {
     options.windowBinding ? options.windowBinding.windowId : panelWindowId,
     nextState.spaces,
     nextState.activeSpaceId,
+  );
+  panelWindowSpaceMappingPending = !windowHasActiveSpaceMapping(
+    windowSpaceState,
+    options.windowBinding ? options.windowBinding.windowId : panelWindowId,
+    nextState.spaces,
   );
 
   if (localConfig.ai?.apiKey) {
@@ -1148,6 +1164,21 @@ async function refreshSharedState() {
   }
 }
 
+// chrome.storage.session loses every window's Space when the extension reloads.
+// Before unowned tabs are adopted, a window that already shows one Space's
+// tabs goes back to that Space instead of the last globally active one.
+function adoptPanelWindowSpaceForOpenTabs(contentTabs) {
+  if (!panelWindowSpaceMappingPending) return;
+  const inferred = inferWindowActiveSpace(contentTabs, state, { currentSpaceId: state.activeSpaceId });
+  if (!inferred || inferred === state.activeSpaceId) return;
+  state.activeSpaceId = inferred;
+  durableActiveSpaceId = inferred;
+  activeView = 'space';
+  selectedTabIds = new Set();
+  selectionAnchorTabId = null;
+  dormantSpaceViewSpaceId = '';
+}
+
 async function loadTabs({
   adopt = false,
   adoptGroups = false,
@@ -1216,6 +1247,7 @@ async function loadTabs({
   foreignLiveTabs = decorateTabs(identifiedAllBrowserTabs, state)
     .filter((tab) => !isEphemeralTab(tab) && !panelTabIds.has(Number(tab.id)));
   if (adopt) {
+    adoptPanelWindowSpaceForOpenTabs(contentTabs);
     adoptUnassignedEntities(state, contentTabs, groups, state.activeSpaceId, {
       adoptGroups,
       ...cleanupOptions,
@@ -2817,13 +2849,12 @@ function createUngroupedSection(group) {
   clearButton.type = 'button';
   clearButton.textContent = 'Clear';
   const foreignCount = group.tabs.filter((tab) => isForeignWindowTab(tab)).length;
-  const clearableCount = clearableUngroupedTabs(group.tabs, {
-    fileSchemeAccess: fileSchemeAccessAllowed,
-  }).length;
+  const clearPlan = planUngroupedClear(group.tabs, { fileSchemeAccess: fileSchemeAccessAllowed });
+  const clearableCount = clearPlan.closable.length + clearPlan.dormantClosable.length;
   clearButton.disabled = clearableCount === 0;
   clearButton.title = clearableCount > 0
     ? `Close ${clearableCount} temporary ${clearableCount === 1 ? 'tab' : 'tabs'}${
-      foreignCount > 0 ? '; tabs open in other windows are unchanged' : ''
+      foreignCount > 0 ? ' in this window; tabs open in other windows and saved tabs are kept' : ''
     }`
     : foreignCount > 0
       ? 'Open this Space in the other window to clear those tabs'
@@ -2889,6 +2920,7 @@ function createTabRow(tab, groupKey) {
     'tab-row',
     tab.active ? 'active' : '',
     tab.dormant ? 'dormant' : '',
+    presentation.foreign ? 'foreign-window' : '',
     selected ? 'selected' : '',
   ].filter(Boolean).join(' ');
   row.draggable = !tab.dormant && !tab.pinned && !presentation.foreign;
@@ -2910,6 +2942,7 @@ function createTabRow(tab, groupKey) {
   label.className = 'tab-label';
   label.innerHTML = `
     <div class="tab-title">${escapeHtml(tab.displayTitle || tab.title || tab.url || 'Untitled')}</div>
+    ${presentation.foreign ? '<div class="tab-note">Open in another window</div>' : ''}
   `;
 
   const primary = document.createElement('button');
@@ -3527,11 +3560,9 @@ async function clearUngroupedTabs(group, options = {}) {
       return clearUngroupedTabs(current, { stateLocked: true, windowBinding });
     }, { windowBinding });
   }
-  const clearable = clearableUngroupedTabs(group.tabs, {
+  const { closable, dormantClosable } = planUngroupedClear(group.tabs, {
     fileSchemeAccess: fileSchemeAccessAllowed,
   });
-  const closable = clearable.filter((tab) => !tab.dormant);
-  const dormantClosable = clearable.filter((tab) => tab.dormant);
   if (closable.length === 0 && dormantClosable.length === 0) return;
 
   const closingIds = new Set(closable.map((tab) => tab.id));
@@ -5398,11 +5429,49 @@ function preserveDormantPanelName(tab, tabId) {
   state.renamedTabs[tabId] = name;
 }
 
+// Another window already shows this Space. Close nothing here and take the
+// user there instead of presenting its tabs as rows open elsewhere.
+async function jumpToSpaceHostWindow(spaceId, options = {}) {
+  const windowBinding = options.windowBinding;
+  const loaded = await loadTabs({ adopt: false, windowBinding });
+  if (loaded === false) return false;
+  const hostWindow = spaceHostWindowForActivation({
+    tabs: tabs.filter((tab) => !isEphemeralTab(tab)),
+    otherWindowTabs: foreignLiveTabs.filter((tab) => !tab.pinned),
+    state,
+    spaceId,
+  });
+  if (!hostWindow) return false;
+  const spaceName = state.spaces.find((item) => item.id === spaceId)?.name || 'Space';
+  // The hosting window's panel shows whichever Space is remembered for it.
+  const nextWindowSpaceState = rememberActiveSpaceForWindow(
+    windowSpaceState,
+    hostWindow.windowId,
+    spaceId,
+    state.spaces,
+  );
+  await windowStateSet({ [WINDOW_STATE_KEY]: nextWindowSpaceState });
+  windowSpaceState = nextWindowSpaceState;
+  const focused = await send('tabs:focus', { tabId: hostWindow.tabId }, { windowBinding });
+  // The host tab vanished on the way: fall back to a regular switch.
+  if (!focused?.tab) return false;
+  render();
+  const message = focused.focusConfirmed === false
+    ? `${spaceName} is open in another window, but Chrome could not bring that window to the front.`
+    : `${spaceName} is open in another window. Switched to that window.`;
+  setStatus(message);
+  if (workbenchMode) showStatusToast(message, 'info');
+  return true;
+}
+
 async function switchSpace(spaceId, options = {}) {
   const windowBinding = options.windowBinding || capturePanelWindowBinding();
   if (!isCurrentPanelWindowBinding(windowBinding)) return false;
   const previousSpaceId = state.activeSpaceId;
   const nextSpaceName = state.spaces.find((space) => space.id === spaceId)?.name || 'Space';
+  const jumpedToHostWindow = await jumpToSpaceHostWindow(spaceId, { windowBinding });
+  if (jumpedToHostWindow) return true;
+  if (!isCurrentPanelWindowBinding(windowBinding)) return false;
   // Add Space and fresh onboarding insert their target into memory before
   // entering this transaction. Their caller-supplied checkpoint is the only
   // state that can safely compensate an apply-then-reject storage write;
@@ -6376,17 +6445,7 @@ function viewWithSnapshotLifecycleIdentity(view = [], bindings = {}) {
   const claimedSnapshotGroupIds = new Set();
   const claimedSnapshotTabIds = new Set();
   return view.map((group) => {
-    const boundGroupIds = new Set((group.tabs || [])
-      .map((tab) => {
-        const binding = bindings[tab.id] || state.tabLifecycle?.[tab.id];
-        if (binding) {
-          return lifecycleBindingMatchesPhysicalGroup(tab, binding)
-            ? binding.snapshotGroupId
-            : '';
-        }
-        return tab.snapshotGroupId;
-      })
-      .filter(Boolean));
+    const boundGroupIds = reboundSnapshotGroupIds(group, bindings);
     const snapshotGroupId = resolveViewSnapshotGroupId(
       group.snapshotGroupId,
       boundGroupIds,
@@ -6415,14 +6474,6 @@ function viewWithSnapshotLifecycleIdentity(view = [], bindings = {}) {
       }),
     };
   });
-}
-
-function lifecycleBindingMatchesPhysicalGroup(tab, binding) {
-  const tabGroupId = Number(tab?.groupId);
-  const bindingGroupId = Number(binding?.groupId);
-  return Number.isSafeInteger(tabGroupId) &&
-    Number.isSafeInteger(bindingGroupId) &&
-    tabGroupId === bindingGroupId;
 }
 
 function sanitizeStoredSpaceSnapshots() {

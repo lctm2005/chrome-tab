@@ -5,6 +5,7 @@ import { chromeGroupTitle } from '../src/shared/group-title.js';
 
 import {
   clearableUngroupedTabs,
+  planUngroupedClear,
   buildSpaceSnapshot,
   combineDuplicateTagMergePlans,
   comparableSnapshotUrl,
@@ -3245,4 +3246,30 @@ test('snapshotGroupHasLiveBoundRows detects groups whose rows are still live-bou
 
 test('snapshotGroupHasLiveBoundRows treats rows without snapshot ids as unbound', () => {
   assert.equal(snapshotGroupHasLiveBoundRows({ tabs: [{}, null] }, new Set(['row-1'])), false);
+});
+
+test('Ungrouped Clear keeps saved rows while the Space is open in another window', () => {
+  const openPage = { id: 1, url: 'https://page.test/', title: 'Page' };
+  const pinnedPage = { id: 2, url: 'https://pinned.test/', pinned: true };
+  const savedRow = { snapshotTabId: 'tab-saved', url: 'https://saved.test/', dormant: true };
+  const elsewhere = { snapshotTabId: 'tab-elsewhere', url: 'https://elsewhere.test/', dormant: true, foreignWindowTabId: 41 };
+  const plain = planUngroupedClear([openPage, pinnedPage, savedRow]);
+  assert.deepEqual(plain.closable.map((tab) => tab.id), [1]);
+  assert.deepEqual(plain.dormantClosable.map((tab) => tab.snapshotTabId), ['tab-saved']);
+  assert.equal(plain.foreignCount, 0);
+
+  // The open tabs the user means to close live in another window: deleting the
+  // saved rows here would trade one for the other.
+  const split = planUngroupedClear([openPage, pinnedPage, savedRow, elsewhere]);
+  assert.deepEqual(split.closable.map((tab) => tab.id), [1]);
+  assert.deepEqual(split.dormantClosable, []);
+  assert.equal(split.foreignCount, 1);
+  assert.deepEqual(planUngroupedClear([savedRow, elsewhere]).closable, []);
+  // A row without a real other-window tab is an ordinary saved row.
+  assert.deepEqual(
+    planUngroupedClear([savedRow, { ...elsewhere, foreignWindowTabId: -1 }]).dormantClosable.map((tab) => tab.snapshotTabId),
+    ['tab-saved', 'tab-elsewhere'],
+  );
+  assert.deepEqual(planUngroupedClear([{ id: 3, url: 'file:///tmp/a', dormant: true }], { fileSchemeAccess: true }).dormantClosable.map((tab) => tab.id), [3]);
+  assert.deepEqual(planUngroupedClear(null), { foreignCount: 0, closable: [], dormantClosable: [] });
 });

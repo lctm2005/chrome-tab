@@ -477,6 +477,69 @@ export function tabBelongsToSpace(tab, state, spaceId) {
   return state.tabSpaces[tab.id] === spaceId;
 }
 
+export function liveTabSpaceId(tab, state) {
+  if (!isChromeEntityId(tab?.id)) return '';
+  const spaceId = isGroupedTab(tab)
+    ? state?.groupSpaces?.[tab.groupId]
+    : state?.tabSpaces?.[tab.id];
+  return typeof spaceId === 'string' ? spaceId : '';
+}
+
+/**
+ * The Space a window is already showing, judged by where its open tabs belong.
+ * chrome.storage.session, which remembers each window's Space, is wiped when
+ * the extension reloads or the browser restarts. Without this a reopened panel
+ * falls back to the last globally active Space and hides the window's own tabs.
+ */
+export function inferWindowActiveSpace(tabs = [], state = {}, { currentSpaceId = '' } = {}) {
+  const knownSpaceIds = new Set((Array.isArray(state?.spaces) ? state.spaces : [])
+    .map((space) => typeof space?.id === 'string' ? space.id : '')
+    .filter(Boolean));
+  const counts = new Map();
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    const spaceId = liveTabSpaceId(tab, state);
+    if (!knownSpaceIds.has(spaceId)) continue;
+    counts.set(spaceId, (counts.get(spaceId) || 0) + 1);
+  }
+  let inferred = '';
+  let inferredCount = 0;
+  for (const [spaceId, count] of counts) {
+    if (count > inferredCount || (count === inferredCount && spaceId === currentSpaceId)) {
+      inferred = spaceId;
+      inferredCount = count;
+    }
+  }
+  return inferred;
+}
+
+/**
+ * The window already hosting a Space when this window holds none of its tabs.
+ * Opening that Space should then switch to the hosting window instead of
+ * closing this window's tabs and showing the Space as rows open elsewhere.
+ */
+export function spaceHostWindowForActivation({
+  tabs = [],
+  otherWindowTabs = [],
+  state = {},
+  spaceId = '',
+} = {}) {
+  if (!spaceId) return null;
+  const isSpaceTab = (tab) => isChromeEntityId(tab?.id) && tabBelongsToSpace(tab, state, spaceId);
+  if ((Array.isArray(tabs) ? tabs : []).some(isSpaceTab)) return null;
+  const hosts = new Map();
+  for (const tab of Array.isArray(otherWindowTabs) ? otherWindowTabs : []) {
+    if (!isSpaceTab(tab) || !Number.isSafeInteger(tab.windowId)) continue;
+    const host = hosts.get(tab.windowId) || { windowId: tab.windowId, tabs: [] };
+    host.tabs.push(tab);
+    hosts.set(tab.windowId, host);
+  }
+  const [host] = [...hosts.values()].sort((left, right) => right.tabs.length - left.tabs.length);
+  if (!host) return null;
+  const ordered = [...host.tabs].sort((left, right) => Number(left.index ?? 0) - Number(right.index ?? 0));
+  const focusTab = ordered.find((tab) => tab.active === true) || ordered[0];
+  return { windowId: host.windowId, tabId: focusTab.id, tabCount: host.tabs.length };
+}
+
 export function tabsForSpace(tabs = [], state, spaceId) {
   return tabs.filter((tab) => tabBelongsToSpace(tab, state, spaceId));
 }
