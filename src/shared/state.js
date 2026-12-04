@@ -145,6 +145,17 @@ export function activeSpaceForWindow(windowState, windowId, spaces = [], fallbac
   return validSpaceIds.values().next().value || '';
 }
 
+/**
+ * Whether the session mapping remembers a Space for this window. It is wiped
+ * when the extension reloads or the browser restarts; a panel that reopens
+ * without it must not treat the fallback Space as the window's own choice.
+ */
+export function windowHasActiveSpaceMapping(windowState, windowId, spaces = []) {
+  const key = normalizedWindowIdKey(windowId);
+  if (key === '') return false;
+  return Boolean(normalizeWindowSpaceState(windowState, spaces).activeSpaceIds[key]);
+}
+
 export function tabWindowBelongsToSpace(
   tab,
   windowState,

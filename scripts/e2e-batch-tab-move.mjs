@@ -92,5 +92,80 @@ export async function runBatchTabMoveScenarios({ client, evaluate, waitFor, drag
   await drop('.group-card[data-group-key=' + JSON.stringify(savedKey) + '] > .group-header');
   await check("const tabs=await runtimeTabs();const first=tabs.find(tab=>tab.id===" + selected[0] + "); const state=await read();return first?.groupId>=0 && tabs.find(tab=>tab.id===" + selected[1] + ")?.groupId===first.groupId && Object.values(state.spaceSnapshots||{}).some(snapshot=>snapshot.groups?.some(group=>group.tabs?.some(tab=>tab.snapshotTabId==='batch-saved-row')));");
   assert.notEqual(emptyGroupId.id, null);
-  return ['Shift selection moves in one grouping call', 'same-group block ordering', 'empty Tag batch', 'Ungrouped batch', 'whole-batch rollback', 'saved identities and panel names preserved', 'saved destination keeps saved rows'];
+  const pausedChecks = await runPausedDragScenario({ client, evaluate, waitFor, run, check, io, row, targetHeader, targetGroupId: fixture.target, fixtureUrl });
+  const otherWindowChecks = await runOtherWindowScenarios({ client, evaluate, waitFor, run, check, io, fixtureUrl });
+  return ['Shift selection moves in one grouping call', 'same-group block ordering', 'empty Tag batch', 'Ungrouped batch', 'whole-batch rollback', 'saved identities and panel names preserved', 'saved destination keeps saved rows', ...pausedChecks, ...otherWindowChecks];
+}
+
+// The side panel acts on its own window. A Space that another window already
+// shows must not be "opened" here by closing this window's tabs and listing the
+// Space as rows open elsewhere, and a reload (which wipes the session storage
+// holding each window's Space) must not hide the tabs a window already shows.
+async function runOtherWindowScenarios({ client, evaluate, waitFor, run, check, io, fixtureUrl }) {
+  if (!(await run('return extension;'))) return [];
+  const spaceId = 'hosted-space';
+  const hosted = await run(
+    "const current=await chrome.tabs.getCurrent();"
+    + "const mainWindowId=current?current.windowId:(await chrome.windows.getLastFocused({windowTypes:['normal']})).id;"
+    + "const other=await chrome.windows.create({url:'about:blank',focused:false});"
+    + "const tab=await chrome.tabs.create({url:" + JSON.stringify(`${fixtureUrl || 'https://example.com/batch'}?hosted=1`) + ",windowId:other.id,active:true});"
+    // Seat the tab in a Space of its own with a binding, so the created event
+    // and the panel's adoption leave its ownership alone.
+    + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{"
+    + "const state=await read();"
+    + "if(!state.spaces.some(space=>space.id===" + JSON.stringify(spaceId) + ")) state.spaces.push({id:" + JSON.stringify(spaceId) + ",name:'Hosted Elsewhere',icon:'H',color:'green'});"
+    + "state.tabSpaces[tab.id]=" + JSON.stringify(spaceId) + ";"
+    + "state.tabLifecycle[tab.id]={tabId:tab.id,snapshotTabId:'tab:hosted-other-window',snapshotGroupId:'group:hosted-other-window',spaceId:" + JSON.stringify(spaceId) + ",url:tab.url,title:tab.title,panelTitle:'',windowId:other.id,groupId:-1,index:tab.index,pinned:false,provisional:true,trackingMode:'live',sessionId:state.browserSessionId};"
+    + "await write(state);});"
+    + "return {mainWindowId,before:(await chrome.tabs.query({windowId:mainWindowId})).map(tab=>tab.id).sort(),otherId:other.id,tabId:tab.id};"
+  );
+  await client.send('Page.reload', { ignoreCache: true });
+  await waitFor(client, "document.documentElement.dataset.initialized==='true'", 15000);
+  await check("const state=await read();return document.querySelector('.space[data-space-id=" + JSON.stringify(spaceId) + "]') && state.tabSpaces?.[" + hosted.tabId + "]===" + JSON.stringify(spaceId) + " ? true : null;");
+  // The status line is cleared by the next refresh, so record it as it appears.
+  await run("window.__spaceStatuses=[];new MutationObserver(()=>{const text=document.querySelector('#syncStatus')?.textContent||'';if(text)window.__spaceStatuses.push(text);}).observe(document.querySelector('#syncStatus'),{childList:true,characterData:true,subtree:true});document.querySelector('.space[data-space-id=" + JSON.stringify(spaceId) + "]').click();return true;");
+  const jumped = await check("return window.__spaceStatuses.length>0 ? {statuses:window.__spaceStatuses} : null;");
+  // A regular switch would still be closing tabs and opening a New Tab here.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const settled = await run("const after=(await chrome.tabs.query({windowId:" + hosted.mainWindowId + "})).map(tab=>tab.id).sort();return {after,active:document.querySelector('#activeSpaceName')?.textContent||''};");
+  assert.ok(jumped.statuses.some((text) => text.includes('open in another window')), JSON.stringify(jumped.statuses));
+  assert.deepEqual(settled.after, hosted.before);
+  assert.equal(settled.active, 'Default');
+  await run("await chrome.windows.remove(" + hosted.otherId + ");const current=await chrome.tabs.getCurrent();if(current) await chrome.windows.update(current.windowId,{focused:true});return true;");
+  // chrome.storage.session is wiped on reload: the window keeps the Space that owns its open tabs.
+  await evaluate(client, "(async()=>{" + io + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{const state=await read();state.activeSpaceId=" + JSON.stringify(spaceId) + ";await write(state);await chrome.storage.session.remove('spaceTabsWindowState');});return true;})()");
+  await client.send('Page.reload', { ignoreCache: true });
+  await waitFor(client, "document.querySelector('#activeSpaceName')?.textContent==='Default'", 15000);
+  return ['Space hosted by another window opens there without touching this window', 'reload keeps the Space that owns the open tabs'];
+}
+
+// A chrome:// page is provisional: it never gets a stored row, so its binding
+// keeps the group id it had when it was created. That stale id must not veto
+// the Ungrouped identity, or every periodic refresh remints it and a drag that
+// pauses for one refresh is rejected as "changed in another Space Tabs view".
+async function runPausedDragScenario({ client, evaluate, waitFor, run, check, io, row, targetHeader, targetGroupId, fixtureUrl }) {
+  const fixture = await run(
+    "if(!extension) return null;"
+    + "const current=await chrome.tabs.getCurrent();"
+    + "if(current) await chrome.tabs.update(current.id,{active:true});"
+    + "const pageUrl=" + JSON.stringify(fixtureUrl || 'https://example.com/batch') + ";"
+    + "const page=await chrome.tabs.create({url:pageUrl+'?paused=1',active:false});"
+    + "const settings=await chrome.tabs.create({url:'chrome://extensions/',active:false});"
+    + "return {page:page.id,settings:settings.id};"
+  );
+  if (!fixture) return [];
+  await waitFor(client, "document.visibilityState==='visible'");
+  await check("const tabs=await runtimeTabs();const state=await read();return document.querySelector(" + JSON.stringify(row(fixture.page)) + ") && document.querySelector(" + JSON.stringify(row(fixture.settings)) + ") && " + JSON.stringify([fixture.page, fixture.settings]) + ".every(id=>tabs.find(tab=>tab.id===id)?.groupId===-1) && state.tabLifecycle?.[" + fixture.settings + "]?.provisional===true ? true : null;");
+  // Leave the provisional tab on the group id it had when it was created.
+  await evaluate(client, "(async()=>{" + io + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{const state=await read();state.tabLifecycle[" + fixture.settings + "].snapshotGroupId='group:stale-provisional';await write(state);});return true;})()");
+  await client.send('Page.reload', { ignoreCache: true });
+  await waitFor(client, "document.documentElement.dataset.initialized==='true'", 15000);
+  await check("return Boolean(document.querySelector(" + JSON.stringify(row(fixture.page)) + ") && document.querySelector(" + JSON.stringify(row(fixture.settings)) + "));");
+  // The periodic refresh runs every 2.5s, so one always lands in this pause.
+  await run("const source=document.querySelector(" + JSON.stringify(row(fixture.page)) + ");if(!source?.draggable) throw Error('Paused drag source is not draggable');window.__pausedDragTransfer=new DataTransfer();source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:window.__pausedDragTransfer}));");
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+  await run("const source=document.querySelector(" + JSON.stringify(row(fixture.page)) + ");const target=document.querySelector(" + JSON.stringify(targetHeader) + ");if(!source||!target) throw Error('Paused drag target missing');const transfer=window.__pausedDragTransfer;const rect=target.getBoundingClientRect();const options={bubbles:true,cancelable:true,dataTransfer:transfer,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height*0.6};target.dispatchEvent(new DragEvent('dragenter',options));target.dispatchEvent(new DragEvent('dragover',options));target.dispatchEvent(new DragEvent('drop',options));source.dispatchEvent(new DragEvent('dragend',options));");
+  const grouped = await check("const tabs=await runtimeTabs();const status=document.querySelector('#syncStatus')?.textContent||'';return tabs.find(tab=>tab.id===" + fixture.page + ")?.groupId===" + targetGroupId + " ? {status} : null;");
+  assert.equal(grouped.status.includes('changed in another Space Tabs view'), false, grouped.status);
+  return ['paused drag survives a periodic refresh beside a provisional tab'];
 }

@@ -13,6 +13,7 @@ import {
   reassignDeletedSpaceWindows,
   rememberActiveSpaceForWindow,
   resetChromeSessionBindings,
+  windowHasActiveSpaceMapping,
   tabWindowBelongsToSpace,
   serializeGroup,
   serializeTab,
@@ -948,4 +949,16 @@ test('preserves workspaces and Tag snapshots across every supported schema upgra
     assert.equal(migrated.activeSpaceId, 'work');
     assert.equal(migrated.onboarding.completed, true);
   }
+});
+
+test('a window only has its own Space once the session mapping remembers it', () => {
+  const spaces = [{ id: 'default' }, { id: 'personal' }];
+  assert.equal(windowHasActiveSpaceMapping({ activeSpaceIds: { 7: 'personal' } }, 7, spaces), true);
+  assert.equal(windowHasActiveSpaceMapping({ activeSpaceIds: { 7: 'personal' } }, '7', spaces), true);
+  assert.equal(windowHasActiveSpaceMapping({ activeSpaceIds: { 8: 'personal' } }, 7, spaces), false);
+  assert.equal(windowHasActiveSpaceMapping({}, 7, spaces), false);
+  assert.equal(windowHasActiveSpaceMapping(null, 7, spaces), false);
+  // A Space that no longer exists must not count as a remembered choice.
+  assert.equal(windowHasActiveSpaceMapping({ activeSpaceIds: { 7: 'removed' } }, 7, spaces), false);
+  assert.equal(windowHasActiveSpaceMapping({ activeSpaceIds: { 7: 'personal' } }, null, spaces), false);
 });

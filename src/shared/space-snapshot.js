@@ -14,6 +14,22 @@ export function clearableUngroupedTabs(tabs = [], options = {}) {
   ));
 }
 
+/**
+ * What Ungrouped Clear will close and what it will delete. Saved rows are only
+ * deleted together with this window's open tabs: while the Space is open in
+ * another window, the open tabs the user means to close are out of reach here,
+ * and deleting the saved rows would silently trade one for the other.
+ */
+export function planUngroupedClear(tabs = [], options = {}) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  const clearable = clearableUngroupedTabs(list, options);
+  return {
+    foreignCount: list.filter(isForeignWindowMarker).length,
+    closable: clearable.filter((tab) => !tab.dormant),
+    dormantClosable: list.some(isForeignWindowMarker) ? [] : clearable.filter((tab) => tab.dormant),
+  };
+}
+
 export function isRestorableSnapshotTab(tab = {}) {
   const protocol = restorableProtocol(tab.url);
   return protocol === 'http:' || protocol === 'https:' || protocol === 'file:';

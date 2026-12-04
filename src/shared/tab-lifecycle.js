@@ -66,6 +66,30 @@ export function sanitizeSnapshotWithLifecycleIds(snapshot, idFactory) {
   return sanitizeSpaceSnapshot(ensureSnapshotLifecycleIds(snapshot, idFactory));
 }
 
+export function lifecycleBindingMatchesPhysicalGroup(tab, binding) {
+  const tabGroupId = Number(tab?.groupId);
+  const bindingGroupId = Number(binding?.groupId);
+  return Number.isSafeInteger(tabGroupId) &&
+    Number.isSafeInteger(bindingGroupId) &&
+    tabGroupId === bindingGroupId;
+}
+
+/**
+ * Collects the durable identities a live group's rows were just rebound to.
+ * Only rows bound to the stored snapshot in this pass may vote. A live tab
+ * that could not be rebound keeps the group id it was created with (a
+ * provisional chrome:// page never acquires a stored row), and a stale id
+ * that votes keeps the group's identity unresolved on every refresh.
+ */
+export function reboundSnapshotGroupIds(group = {}, bindings = {}) {
+  return new Set(arrayValue(group?.tabs).map((tab) => {
+    const binding = recordValue(bindings?.[tab?.id]);
+    return lifecycleBindingMatchesPhysicalGroup(tab, binding)
+      ? normalizedLifecycleId(binding.snapshotGroupId)
+      : '';
+  }).filter(Boolean));
+}
+
 /**
  * Resolves a live group's durable identity after its rows have been rebound to
  * a stored snapshot. A single row-derived identity is more authoritative than

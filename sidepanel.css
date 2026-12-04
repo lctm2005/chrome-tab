@@ -929,6 +929,21 @@ h1 {
   opacity: 1;
 }
 
+/* Saved rows are dimmed; a row whose tab is open in another window is live. */
+.tab-row.foreign-window {
+  opacity: 1;
+}
+
+.tab-note {
+  overflow: hidden;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.25;
+  opacity: 0.7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .favicon {
   display: grid;
   width: 20px;
