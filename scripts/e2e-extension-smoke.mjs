@@ -19,6 +19,10 @@ import { isChromeNewTabUrl } from '../src/shared/tab-utils.js';
 
 const repoRoot = normalize(join(dirname(fileURLToPath(import.meta.url)), '..'));
 const coverageEnabled = ['1', 'true'].includes(String(process.env.E2E_COVERAGE || '').toLowerCase());
+// Settings keeps the API key in the encrypted IndexedDB vault
+// (src/shared/ai-vault.js), never in chrome.storage. The vault answers with
+// the shape the old plaintext store had: { spaceTabsSecrets: { ai } }.
+const savedAIAuthVault = "(await import(chrome.runtime.getURL('src/shared/ai-vault.js'))).createAIAuthVault()";
 let activePipeSessionId = '';
 
 function firstDeepDifference(actual, expected, path = '$') {
@@ -4691,7 +4695,6 @@ async function main() {
       if (current.dialogOpen || current.activeSpaceName !== 'Workbench E2E' ||
           current.activeSpaceId !== 'workbench-e2e' || current.storedMatches !== 1 ||
           current.railMatches !== 1 || current.candidateWrites < 3 ||
-          current.targetOwnedTabs.length !== 1 ||
           !current.spaces.some((space) => space.name === 'Remote Current')) return null;
       return current;
     })()`, 15000);
@@ -4738,13 +4741,15 @@ async function main() {
           String(workbenchAddAtomicityBaseline.currentWindowId)
         ] === 'workbench-e2e' &&
         baselineWindowEntriesPreserved &&
-        workbenchCreateState.targetOwnedTabs.length === 1 &&
-        workbenchCreateState.targetOwnedTabs[0]?.id === workbenchAddTargetTab?.id &&
+        // The New Tab is only the keepalive that keeps the window open: native
+        // creation events never adopt it into a Space (tab-lifecycle.test.js),
+        // so it stays ephemeral and unowned.
+        workbenchCreateState.targetOwnedTabs.length === 0 &&
         Number.isSafeInteger(workbenchAddTargetTab?.id) &&
         isChromeNewTabRecord(workbenchAddTargetTab) &&
         workbenchAddTargetTab.groupId === -1 &&
         (workbenchCreateWorkspace.ephemeralTabIds || []).includes(workbenchAddTargetTab.id) &&
-        workbenchCreateWorkspace.tabSpaces?.[String(workbenchAddTargetTab.id)] === 'workbench-e2e' &&
+        !Object.hasOwn(workbenchCreateWorkspace.tabSpaces || {}, String(workbenchAddTargetTab.id)) &&
         workbenchCreateState.activeCurrentWindowTab?.id === workbenchAddTargetTab.id &&
         workbenchCreateState.workbenchTab?.id === openedWorkbench.id &&
         workbenchCreateState.workbenchTab?.active === false &&
@@ -8149,7 +8154,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         return {
@@ -8242,7 +8247,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const auth = secrets.spaceTabsSecrets?.ai || null;
@@ -8293,7 +8298,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const auth = secrets.spaceTabsSecrets?.ai || null;
@@ -8322,7 +8327,7 @@ async function main() {
         if (document.readyState !== 'complete') return null;
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const auth = secrets.spaceTabsSecrets?.ai || null;
@@ -8410,7 +8415,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const status = document.querySelector('#settingsStatus')?.textContent || '';
@@ -8489,7 +8494,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const auth = secrets.spaceTabsSecrets?.ai || null;
@@ -8528,7 +8533,7 @@ async function main() {
       `(async () => {
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const saved = stored.spaceTabsState || {};
         const auth = secrets.spaceTabsSecrets?.ai || null;
@@ -8552,7 +8557,7 @@ async function main() {
         if (document.readyState !== 'complete') return null;
         const [stored, secrets] = await Promise.all([
           chrome.storage.local.get('spaceTabsState'),
-          chrome.storage.local.get('spaceTabsSecrets'),
+          ${savedAIAuthVault}.get(),
         ]);
         const auth = secrets.spaceTabsSecrets?.ai || null;
         return stored.spaceTabsState?.ai?.provider === 'z-ai' &&
@@ -8587,9 +8592,9 @@ async function main() {
         saved.shortcuts = structuredClone(baseline.shortcuts);
         await chrome.storage.local.set({ spaceTabsState: saved });
         if (baseline.hasSecrets) {
-          await chrome.storage.local.set({ spaceTabsSecrets: structuredClone(baseline.secrets) });
+          await ${savedAIAuthVault}.set({ spaceTabsSecrets: structuredClone(baseline.secrets) });
         } else {
-          await chrome.storage.local.remove('spaceTabsSecrets');
+          await ${savedAIAuthVault}.remove();
         }
       }))()`);
 
@@ -9568,7 +9573,7 @@ async function main() {
     const configuredAskSettingsState = await waitFor(client, `(async () => {
       const [stored, secret] = await Promise.all([
         chrome.storage.local.get('spaceTabsState'),
-        chrome.storage.local.get('spaceTabsSecrets'),
+        ${savedAIAuthVault}.get(),
       ]);
       const ai = stored.spaceTabsState?.ai || {};
       if (ai.provider !== 'openai-compatible' ||
@@ -9585,7 +9590,7 @@ async function main() {
     })()`);
     record(
       'Workbench Settings configures the local OpenAI-compatible mock endpoint',
-      configuredAskSettingsState.language === 'en' && configuredAskSettingsState.sessionKeyLength === 0,
+      configuredAskSettingsState.language === 'en' && configuredAskSettingsState.savedKeyLength === 0,
       JSON.stringify(configuredAskSettingsState),
     );
     const installAskE2ECapture = () => evaluate(client, `(() => {
@@ -9643,7 +9648,7 @@ async function main() {
       document.querySelector('#saveSettingsButton').click();
     })()`);
     await waitFor(client, `(async () => {
-      const secret = await chrome.storage.local.get('spaceTabsSecrets');
+      const secret = await ${savedAIAuthVault}.get();
       return secret.spaceTabsSecrets?.ai?.apiKey === 'ask-e2e-key' &&
         document.querySelector('#settingsStatus')?.textContent === 'Settings saved.';
     })()`);
@@ -10053,10 +10058,10 @@ async function main() {
     const placeholderAutoGroupPermissionBefore = await evaluate(client,
       `window.__askE2ECalls.permissionRequests`);
     askFixtureServer.armPlaceholderAutoGroupPlan();
-    await clickElementWithCDP(client, '#autoGroupButton');
+    await clickElementWithCDP(client, '#tidyNamesButton');
     const placeholderAutoGroupState = await waitFor(client, `(async () => {
       if (document.querySelector('#actionDialog')?.open ||
-          document.querySelector('#autoGroupButton')?.disabled) return null;
+          document.querySelector('#tidyNamesButton')?.disabled) return null;
       const status = document.querySelector('#syncStatus')?.textContent || '';
       const toast = document.querySelector('#workbenchToast')?.textContent || '';
       if (!status.includes('placeholder group "未分组"') ||
@@ -10317,7 +10322,7 @@ async function main() {
     const reviewedAutoGroupMovingCount = Number(autoGroupMixedPreview.message.match(/(\d+) moving/)?.[1]);
     if (!Number.isInteger(reviewedAutoGroupMovingCount)) throw new Error('Auto Group preview did not disclose its moving count.');
     const autoGroupExpectedOperationSummary =
-      'Tidy organized 2 tabs and merged 2 duplicate Tags';
+      `Tidy organized ${reviewedAutoGroupMovingCount} tabs and merged 2 duplicate Tags`;
     record(
       'Tidy directly opens one concise final preview with a single scroll region',
       autoGroupMixedPreview.message.includes(autoGroupPreviewSummary) &&
@@ -10726,7 +10731,7 @@ async function main() {
     })()`, 30000);
     await clickElementWithCDP(client, '#undoOrganizationButton');
     const undoneAutoGroupState = await waitFor(client, `(async () => {
-      if (!document.querySelector('#syncStatus')?.textContent?.startsWith('Undid: Auto Group')) return null;
+      if (!document.querySelector('#syncStatus')?.textContent?.startsWith(${JSON.stringify(`Undid: ${autoGroupExpectedOperationSummary}`)})) return null;
       await navigator.locks.request('space-tabs-shared-state', async () => {});
       const captured = await window.__captureAutoGroupE2E();
       const operation = [...(captured.storage.operationHistory || [])].reverse()
@@ -13324,7 +13329,7 @@ async function main() {
         if (stored.spaceTabsState?.ai) delete stored.spaceTabsState.ai.maxTokens;
         await chrome.storage.local.set({ spaceTabsState: stored.spaceTabsState });
       });
-      await chrome.storage.local.remove('spaceTabsSecrets');
+      await ${savedAIAuthVault}.remove();
       await chrome.permissions.remove({ origins: [${JSON.stringify(askFixtureServer.originPattern)}] }).catch(() => false);
       if (window.__askE2EOriginals) {
         chrome.permissions.request = window.__askE2EOriginals.requestPermission;
@@ -13455,7 +13460,7 @@ async function main() {
     const byokStorageState = await evaluate(client, `(async () => {
       const [local, session] = await Promise.all([
         chrome.storage.local.get('spaceTabsState'),
-        chrome.storage.local.get('spaceTabsSecrets'),
+        ${savedAIAuthVault}.get(),
       ]);
       return {
         localKeyLength: String(local.spaceTabsState?.ai?.apiKey || '').length,
@@ -13464,10 +13469,10 @@ async function main() {
       };
     })()`);
     record(
-      'Workbench BYOK keeps the API key in local extension storage only',
+      'Workbench BYOK persists the API key outside workspace state',
       byokStorageState.localKeyLength === 0 &&
-        byokStorageState.sessionKeyLength > 0 &&
-        byokStorageState.keyStatus.includes('stored locally'),
+        byokStorageState.savedKeyLength > 0 &&
+        byokStorageState.keyStatus.includes('encrypted and saved on this device'),
       JSON.stringify(byokStorageState),
     );
     const toastState = await evaluate(client, `(() => {
@@ -13497,7 +13502,7 @@ async function main() {
 
     await evaluate(client, `document.querySelector('#clearApiKeyButton').click()`);
     const clearedKeyState = await waitFor(client, `(async () => {
-      const session = await chrome.storage.local.get('spaceTabsSecrets');
+      const session = await ${savedAIAuthVault}.get();
       const keyLength = String(session.spaceTabsSecrets?.ai?.apiKey || '').length;
       if (keyLength !== 0 || !document.querySelector('#workbenchToast')?.textContent?.includes('API key cleared')) return null;
       return {
@@ -19795,6 +19800,7 @@ ${error.message}`);
     const captureExactLegacyTemporaryState = `async () => {
       const captured = await (${captureLegacyTemporaryState})();
       const [row] = captured?.allRows || [];
+      const [browserTab] = captured?.browserFixtureTabs || [];
       return captured &&
         JSON.stringify(captured.storedGroups) ===
           ${JSON.stringify(JSON.stringify(expectedLegacyStoredGroups))} &&
@@ -19802,8 +19808,12 @@ ${error.message}`);
         row?.title === 'Kept panel title E2E' &&
         row?.snapshotTabId === 'legacy-kept-tab-e2e' &&
         row?.snapshotGroupId === 'legacy-kept-group-e2e' &&
-        row?.dormant === true &&
-        captured.browserFixtureTabs.length === 0
+        row?.dormant === false &&
+        Number(row?.tabId) === Number(browserTab?.id) &&
+        captured.browserFixtureTabs.length === 1 &&
+        browserTab?.url === 'https://example.com/kept-saved-row-e2e' &&
+        browserTab?.groupId >= 0 && browserTab?.active === true &&
+        browserTab?.status === 'complete'
         ? captured
         : null;
     }`;
@@ -19817,6 +19827,7 @@ ${error.message}`);
     const legacyTemporaryStateIsCorrect = (captured) => {
       if (!captured) return false;
       const [onlyRow] = captured.allRows;
+      const [browserTab] = captured.browserFixtureTabs;
       return JSON.stringify(captured.groupTitles) === JSON.stringify(['Kept history E2E']) &&
         JSON.stringify(captured.headers) === JSON.stringify(['Kept history E2E']) &&
         JSON.stringify(captured.savedRows) === JSON.stringify([{
@@ -19843,12 +19854,16 @@ ${error.message}`);
         }]) &&
         captured.allRows.length === 1 &&
         onlyRow.title === 'Kept panel title E2E' &&
-        onlyRow.dormant === true &&
+        onlyRow.dormant === false &&
         onlyRow.ungrouped === false &&
         onlyRow.groupTitle === 'Kept history E2E' &&
+        Number(onlyRow.tabId) === Number(browserTab?.id) &&
         onlyRow.snapshotTabId === 'legacy-kept-tab-e2e' &&
         onlyRow.snapshotGroupId === 'legacy-kept-group-e2e' &&
-        captured.browserFixtureTabs.length === 0;
+        captured.browserFixtureTabs.length === 1 &&
+        browserTab?.url === 'https://example.com/kept-saved-row-e2e' &&
+        browserTab?.groupId >= 0 && browserTab?.active === true &&
+        browserTab?.status === 'complete';
     };
     await checkpointWorkbenchBeforeNavigation();
     await client.send('Page.reload', {}, activePipeSessionId);
@@ -19883,7 +19898,7 @@ ${error.message}`);
       legacyTemporaryStateIsCorrect(legacyTemporaryAfterReload) &&
       JSON.stringify(legacyProjectionAfterReload) === JSON.stringify(legacyProjectionBeforeReload);
     record(
-      'first opening an inactive legacy Space purges temporary Ungrouped rows and keeps its saved Tag dormant',
+      'first opening an inactive legacy Space purges temporary Ungrouped rows and restores its saved Tag',
       legacyTemporaryFirstOpenOk,
       JSON.stringify({ legacyTemporaryFirstOpen, legacyTemporaryAfterReload }),
     );
