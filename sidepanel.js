@@ -7829,7 +7829,11 @@ async function runTidy(options = {}) {
               rules: groupRuleText,
               tabs: candidates.map((candidate) => ({
                 ...compactTabForAI(candidate),
-                currentGroup: candidate.currentGroup?.title || 'Ungrouped',
+                // assertCompleteAutoGroupPlan rejects a placeholder group, so
+                // never hand the provider "Ungrouped" as a current group name.
+                currentGroup: isUngroupedSnapshotGroup(candidate.currentGroup)
+                  ? null
+                  : candidate.currentGroup?.title || null,
                 status: candidate.dormant ? 'saved' : 'live',
               })),
             }),

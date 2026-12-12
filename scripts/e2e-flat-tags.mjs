@@ -1,10 +1,13 @@
 import { runBatchTabMoveScenarios } from './e2e-batch-tab-move.mjs';
 import { runTidyRuleScenarios } from './e2e-tidy-rules.mjs';
+import { runTidyTopicScenario } from './e2e-tidy-topic.mjs';
 import assert from 'node:assert/strict';
 
 // Shared by preview and real-extension smoke runs. Seed the previous schema,
 // then exercise actual panel controls instead of calling implementation helpers.
-export async function runFlatTagScenarios({ client, evaluate, waitFor, drag, fixtureUrl }) {
+// aiFixture is the real-extension run's mock AI server and click its CDP click
+// helper; the preview run has neither.
+export async function runFlatTagScenarios({ client, evaluate, waitFor, drag, click, fixtureUrl, aiFixture }) {
   const io = "const extension = Boolean(chrome?.runtime?.id);"
     + "const read = async () => extension ? (await chrome.storage.local.get('spaceTabsState')).spaceTabsState : JSON.parse(localStorage.getItem('spaceTabsState') || '{}').spaceTabsState;"
     + "const write = async (state) => extension ? chrome.storage.local.set({spaceTabsState:state}) : localStorage.setItem('spaceTabsState', JSON.stringify({spaceTabsState:state}));";
@@ -120,5 +123,6 @@ export async function runFlatTagScenarios({ client, evaluate, waitFor, drag, fix
   await check("const state=await read(); return Object.values(state.emptyNodes.default||{}).some(node=>node.title==='Created Flat Tag') && !Object.hasOwn(state,'groupParents');");
   const batchChecks = await runBatchTabMoveScenarios({ client, evaluate, waitFor, drag, fixtureUrl });
   const tidyChecks = await runTidyRuleScenarios({ client, evaluate, waitFor, fixtureUrl });
-  return { ok: true, checks: [...batchChecks, ...tidyChecks, 'legacy upgrade', 'flat rendering', 'expand one after collapse all', 'expand all live and saved rows', 'expansion survives reload without opening tabs', 'saved-only expansion does not restore tabs', 'display checkpoint rolls back native groups', 'slash titles', 'drag sorting', 'no subgroup menu', 'empty rename', 'reload', 'independent deletion', 'independent Space move', 'new Tag'] };
+  const tidyTopicChecks = await runTidyTopicScenario({ client, evaluate, waitFor, click, fixtureUrl, aiFixture });
+  return { ok: true, checks: [...batchChecks, ...tidyChecks, ...tidyTopicChecks, 'legacy upgrade', 'flat rendering', 'expand one after collapse all', 'expand all live and saved rows', 'expansion survives reload without opening tabs', 'saved-only expansion does not restore tabs', 'display checkpoint rolls back native groups', 'slash titles', 'drag sorting', 'no subgroup menu', 'empty rename', 'reload', 'independent deletion', 'independent Space move', 'new Tag'] };
 }

@@ -1686,7 +1686,8 @@ async function main() {
     if (process.env.E2E_FLAT_TAGS_ONLY === '1') {
       await waitFor(client, "document.documentElement.dataset.initialized === 'true'", 15000);
       console.log(JSON.stringify(await runFlatTagScenarios({
-        client, evaluate, waitFor, drag: dragElementThroughUI, fixtureUrl: askFixtureServer.sourceAlphaUrl,
+        client, evaluate, waitFor, drag: dragElementThroughUI, click: clickElementWithCDP,
+        fixtureUrl: askFixtureServer.sourceAlphaUrl, aiFixture: askFixtureServer,
       }), null, 2));
       return;
     }
