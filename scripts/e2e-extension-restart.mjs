@@ -315,6 +315,14 @@ async function waitForSavedOnlyCollapsedCard(client, sessionId) {
   })()`, 10000);
 }
 
+// Settings is an in-panel view that stays open after a save; the gear toggles it.
+async function openSettingsView(client, sessionId) {
+  await evaluate(client, sessionId, `(() => {
+    if (document.querySelector('#settingsView')?.hidden) document.querySelector('#settingsButton').click();
+  })()`);
+  await waitFor(client, sessionId, `!document.querySelector('#settingsView')?.hidden`, 10000);
+}
+
 async function stopChromeGracefully(client, chrome) {
   if (!chrome || chrome.exitRecord) return;
   await client?.send('Browser.close').catch(() => null);
@@ -384,7 +392,10 @@ function expectedPortableProjection(urls) {
     activeSpaceId: SPACE_ID,
     spaces: [{ id: SPACE_ID, name: SPACE_NAME, icon: SPACE_ICON, color: 'blue' }, { id: 'inactive', name: 'Inactive Workspace', icon: 'I', color: 'green' }],
     context: CONTEXT,
-    inactiveTags: [{ title: 'Project/Empty Tag', color: 'green', collapsed: true, tabCount: 0 }],
+    // A uniquely named empty Tag is retired by the persistence rules (8b1a08b);
+    // only an empty Tag whose title collides with another Tag stays as a Tidy
+    // merge candidate. The legacy virtual group in the inactive Space is unique.
+    inactiveTags: [],
     ai: {
       provider: 'openai',
       baseUrl: 'https://api.openai.com/v1',
@@ -446,6 +457,32 @@ function expectedPortableProjection(urls) {
   };
 }
 
+// Reads the encrypted vault without going through createAIAuthVault().get(),
+// which would migrate or clean up legacy entries: the lab must observe what the
+// panel already did, not finish the job for it.
+function vaultKeyExpression() {
+  return `(async () => {
+    const known = await indexedDB.databases();
+    if (!known.some((database) => database.name === 'space-tabs-ai-vault')) return '';
+    const { decryptAIAuth } = await import(chrome.runtime.getURL('src/shared/ai-vault.js'));
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('space-tabs-ai-vault', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const record = await new Promise((resolve, reject) => {
+        const transaction = database.transaction('auth', 'readonly');
+        const request = transaction.objectStore('auth').get('current');
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onabort = () => reject(transaction.error);
+      });
+      if (record === undefined || record.cleared === true) return '';
+      try { return (await decryptAIAuth(record))?.apiKey || ''; } catch { return '<unreadable>'; }
+    } finally { database.close(); }
+  })()`;
+}
+
 function panelStateExpression(urls) {
   return `(async () => {
     const [stored, localAll, session, browserTabs, browserGroups, currentWindow] = await Promise.all([
@@ -492,6 +529,8 @@ function panelStateExpression(urls) {
       hasSecret: Object.hasOwn(localAll, 'spaceTabsSecrets'),
       sessionKey: localAll.spaceTabsSecrets?.ai?.apiKey || '',
       sessionSecret: Object.hasOwn(session, 'spaceTabsSecrets'),
+      vaultKey: await ${vaultKeyExpression()},
+      inputKey: document.querySelector('#apiKeyInput')?.value || '',
       windowState: session.spaceTabsWindowState || null,
       pendingLifecycleKeys: Object.keys(session).filter((key) =>
         key.startsWith('spaceTabsLifecycleEvent:') || key.startsWith('spaceTabsLifecycleSuppression:')),
@@ -606,8 +645,8 @@ function assertPanelState({ state, fixture, urls, expectedPortable, previousIds 
       state: state.browserSessionId,
       session: state.sessionBrowserId,
     });
-    assert(state.hasSecret && state.sessionKey === SESSION_KEY_SENTINEL,
-      'The locally stored API key did not survive full Chrome restart', state);
+    assert(state.vaultKey === SESSION_KEY_SENTINEL && !state.hasSecret,
+      'The saved API key did not survive full Chrome restart', state);
     assert(!state.sessionSecret,
       'A legacy session-area API key came back after full Chrome restart', state);
     const activeSpaceIds = state.windowState?.activeSpaceIds || {};
@@ -782,7 +821,10 @@ async function main() {
         [String(duplicateB.id)]: binding(duplicateB, ${JSON.stringify(SNAPSHOT_IDS.group)}, ${JSON.stringify(SNAPSHOT_IDS.duplicateB)}),
         [String(ungrouped.id)]: binding(ungrouped, ${JSON.stringify(SNAPSHOT_IDS.ungroupedGroup)}, ${JSON.stringify(SNAPSHOT_IDS.ungrouped)}),
       };
+      // A real session id is created only when session storage has none, and
+      // that creation writes the carryover copy too. Seed both.
       await chrome.storage.local.set({
+        spaceTabsBrowserSessionCarryover: ${JSON.stringify(BEFORE_SESSION_ID)},
         spaceTabsState: state,
         spaceTabsSecrets: {
           ai: {
@@ -819,14 +861,15 @@ async function main() {
     assert(baseline.browserSessionId === BEFORE_SESSION_ID &&
       baseline.sessionBrowserId === BEFORE_SESSION_ID,
     'First process did not use the seeded browser session identity', baseline);
-    assert(baseline.hasSecret && baseline.sessionKey === SESSION_KEY_SENTINEL,
-      'First process did not retain the locally stored API key fixture', baseline);
+    // The panel reads the key while it starts, which moves the legacy plaintext
+    // entry into the encrypted vault and removes it from storage.
+    assert(baseline.vaultKey === SESSION_KEY_SENTINEL && !baseline.hasSecret && !baseline.sessionSecret,
+      'First load did not move the legacy API key fixture into the encrypted vault', baseline);
     assert(baseline.windowState?.activeSpaceIds?.[String(fixture.windowId)] === SPACE_ID,
       'First process did not retain its window binding fixture', baseline.windowState);
 
     progress('saving the API key through Settings and checking the encrypted record');
-    await evaluate(client, workbench.sessionId, `document.querySelector('#settingsButton').click()`);
-    await waitFor(client, workbench.sessionId, `document.querySelector('#settingsDialog')?.open`);
+    await openSettingsView(client, workbench.sessionId);
     await evaluate(client, workbench.sessionId, `(() => {
       document.querySelector('#apiKeyInput').value = ${JSON.stringify(SESSION_KEY_SENTINEL)};
       document.querySelector('#saveSettingsButton').click();
@@ -881,19 +924,36 @@ async function main() {
     assert(await evaluate(client, probe.sessionId, 'chrome.runtime.getManifest().version') === updatedManifest.version,
       'Chrome did not load the updated extension manifest');
     workbench = await attachPage(client, workbenchUrl);
-    await expandSavedOnlyGroup(client, workbench.sessionId);
+    await waitForSavedOnlyCollapsedCard(client, workbench.sessionId);
     const upgraded = await waitFor(client, workbench.sessionId, `(async () => {
       const captured = await (${panelStateExpression(fixtureServer.urls)});
       return captured.ready && captured.pendingLifecycleKeys.length === 0 ? captured : null;
     })()`, 20000);
     assertPanelState({ state: upgraded, fixture, urls: fixtureServer.urls, expectedPortable });
-    assert(upgraded.savedKey === SESSION_KEY_SENTINEL && upgraded.inputKey === SESSION_KEY_SENTINEL && !upgraded.hasSecret,
-      'Extension update lost the saved API key', upgraded);
+    assert(upgraded.vaultKey === SESSION_KEY_SENTINEL && upgraded.inputKey === SESSION_KEY_SENTINEL &&
+      !upgraded.hasSecret && !upgraded.sessionSecret,
+    'Extension update lost the saved API key', { vaultKey: upgraded.vaultKey, inputKey: upgraded.inputKey, hasSecret: upgraded.hasSecret, sessionSecret: upgraded.sessionSecret });
+    // Chrome clears session storage when it updates an extension while tab and
+    // group ids stay valid, so the carryover copy is what keeps the id. Only a
+    // browser restart may rotate it.
+    assert(upgraded.browserSessionId === BEFORE_SESSION_ID && upgraded.sessionBrowserId === BEFORE_SESSION_ID,
+      'Extension update rotated the browser session identity', {
+        state: upgraded.browserSessionId,
+        session: upgraded.sessionBrowserId,
+      });
 
     progress('closing extension pages and fully exiting the first Chrome process');
     await closeTarget(client, workbench.targetId);
-    await closeTarget(client, probe.targetId);
     workbench = null;
+    // Only chrome.runtime.onStartup tells the extension that Chrome restarted:
+    // the background drops the carryover copy of the session id there. An
+    // extension loaded through the DevTools protocol is not installed into the
+    // profile, so the next Chrome process does not bring it back, onStartup
+    // never reaches it, and this lab loads it again (onInstalled) instead.
+    // Leave storage as a real restart does. Session storage is gone with the
+    // process; drop the carryover here.
+    await evaluate(client, probe.sessionId, `chrome.storage.local.remove('spaceTabsBrowserSessionCarryover')`);
+    await closeTarget(client, probe.targetId);
     probe = null;
     await stopChromeGracefully(client, chrome);
     firstChromeStopped = true;
@@ -918,6 +978,7 @@ async function main() {
         runtimeId: chrome.runtime.id,
         hasSecret: Object.hasOwn(local, 'spaceTabsSecrets'),
         secretKey: local.spaceTabsSecrets?.ai?.apiKey || '',
+        vaultKey: await ${vaultKeyExpression()},
         hasWindowState: Object.hasOwn(session, 'spaceTabsWindowState'),
         sessionSecret: Object.hasOwn(session, 'spaceTabsSecrets'),
         sessionBrowserId: session.spaceTabsBrowserSession || '',
@@ -928,10 +989,10 @@ async function main() {
     })()`);
     assert(prePanelRestart.runtimeId === extensionId,
       'The same unpacked extension fixture did not reopen with its original id', prePanelRestart);
-    assert(prePanelRestart.hasSecret && prePanelRestart.secretKey === SESSION_KEY_SENTINEL &&
+    assert(prePanelRestart.vaultKey === SESSION_KEY_SENTINEL && !prePanelRestart.hasSecret &&
       !prePanelRestart.sessionSecret && !prePanelRestart.hasWindowState,
-      'The durable API key did not outlive the browser restart, or stale session state came back',
-      prePanelRestart);
+    'The encrypted API key did not outlive the browser restart, or stale session state came back',
+    prePanelRestart);
     assert(prePanelRestart.sessionBrowserId !== BEFORE_SESSION_ID,
       'The old browser session id survived full Chrome exit', prePanelRestart);
     assert(JSON.stringify(prePanelRestart.portable) === JSON.stringify(expectedPortable),
@@ -1024,8 +1085,7 @@ async function main() {
     })()`);
     assert(JSON.stringify(workspaceAfterKeyFailure) === JSON.stringify(expectedPortable),
       'An unreadable credential changed workspace data', workspaceAfterKeyFailure);
-    await evaluate(client, workbench.sessionId, `document.querySelector('#settingsButton').click()`);
-    await waitFor(client, workbench.sessionId, `document.querySelector('#settingsDialog')?.open`);
+    await openSettingsView(client, workbench.sessionId);
     await evaluate(client, workbench.sessionId, `(() => {
       document.querySelector('#apiKeyInput').value = ${JSON.stringify(SESSION_KEY_SENTINEL)};
       document.querySelector('#saveSettingsButton').click();
@@ -1033,10 +1093,8 @@ async function main() {
     await waitFor(client, workbench.sessionId, `document.querySelector('#apiKeyStatus')?.textContent === 'API key is encrypted and saved on this device.' && document.querySelector('#workbenchToast')?.textContent === 'Settings saved.'`);
 
     progress('clearing the API key and checking it stays cleared after a page reload');
-    await evaluate(client, workbench.sessionId, `(() => {
-      document.querySelector('#settingsButton').click();
-      document.querySelector('#clearApiKeyButton').click();
-    })()`);
+    await openSettingsView(client, workbench.sessionId);
+    await evaluate(client, workbench.sessionId, `document.querySelector('#clearApiKeyButton').click()`);
     await waitFor(client, workbench.sessionId, `document.querySelector('#apiKeyStatus')?.textContent === 'No API key configured.'`);
     await client.send('Page.reload', {}, workbench.sessionId);
     await waitFor(client, workbench.sessionId, `document.documentElement.dataset.initialized === 'true' && document.querySelector('#apiKeyInput')?.value === ''`);
