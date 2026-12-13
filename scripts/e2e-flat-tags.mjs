@@ -1,4 +1,5 @@
 import { runBatchTabMoveScenarios } from './e2e-batch-tab-move.mjs';
+import { runHostedSpaceSwitchScenario } from './e2e-hosted-space-switch.mjs';
 import { runTidyRuleScenarios } from './e2e-tidy-rules.mjs';
 import { runTidyTopicScenario } from './e2e-tidy-topic.mjs';
 import assert from 'node:assert/strict';
@@ -122,7 +123,8 @@ export async function runFlatTagScenarios({ client, evaluate, waitFor, drag, cli
   await run("document.querySelector('#actionDialogInput').value='Created Flat Tag'; document.querySelector('#actionDialogConfirm').click();");
   await check("const state=await read(); return Object.values(state.emptyNodes.default||{}).some(node=>node.title==='Created Flat Tag') && !Object.hasOwn(state,'groupParents');");
   const batchChecks = await runBatchTabMoveScenarios({ client, evaluate, waitFor, drag, fixtureUrl });
+  const hostedSwitchChecks = await runHostedSpaceSwitchScenario({ client, evaluate, waitFor, fixtureUrl });
   const tidyChecks = await runTidyRuleScenarios({ client, evaluate, waitFor, fixtureUrl });
   const tidyTopicChecks = await runTidyTopicScenario({ client, evaluate, waitFor, click, fixtureUrl, aiFixture });
-  return { ok: true, checks: [...batchChecks, ...tidyChecks, ...tidyTopicChecks, 'legacy upgrade', 'flat rendering', 'expand one after collapse all', 'expand all live and saved rows', 'expansion survives reload without opening tabs', 'saved-only expansion does not restore tabs', 'display checkpoint rolls back native groups', 'slash titles', 'drag sorting', 'no subgroup menu', 'empty rename', 'reload', 'independent deletion', 'independent Space move', 'new Tag'] };
+  return { ok: true, checks: [...batchChecks, ...hostedSwitchChecks, ...tidyChecks, ...tidyTopicChecks, 'legacy upgrade', 'flat rendering', 'expand one after collapse all', 'expand all live and saved rows', 'expansion survives reload without opening tabs', 'saved-only expansion does not restore tabs', 'display checkpoint rolls back native groups', 'slash titles', 'drag sorting', 'no subgroup menu', 'empty rename', 'reload', 'independent deletion', 'independent Space move', 'new Tag'] };
 }

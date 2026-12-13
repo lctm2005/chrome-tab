@@ -22,7 +22,6 @@ import {
   restoreSnapshotOwnership,
   restoreLiveSpaceOwnership,
   setLiveTabPanelTitle,
-  spaceHostWindowForActivation,
   spaceTabDeletionFingerprint,
   syncCollapsedGroupsFromChrome,
 } from '../src/shared/space-membership.js';
@@ -3024,49 +3023,3 @@ test('the Space owning a live tab is read from ungrouped and grouped ownership a
   assert.equal(liveTabSpaceId(null, state), '');
 });
 
-test('opening a Space hosted by another window targets that window and its active tab', () => {
-  const state = { tabSpaces: { 21: 'default', 22: 'default', 23: 'default' }, groupSpaces: {} };
-  const otherWindowTabs = [
-    { id: 21, windowId: 7, index: 1, active: false },
-    { id: 22, windowId: 7, index: 0, active: true },
-    { id: 23, windowId: 8, index: 0, active: true },
-    { id: 24, windowId: 9, index: 0, active: false },
-  ];
-  assert.deepEqual(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state, spaceId: 'default' }), {
-    windowId: 7,
-    tabId: 22,
-    tabCount: 2,
-  });
-  // Without an active tab the first one in window order is focused.
-  assert.deepEqual(spaceHostWindowForActivation({
-    tabs: [],
-    otherWindowTabs: [{ id: 21, windowId: 7, index: 3 }, { id: 22, windowId: 7, index: 1 }],
-    state,
-    spaceId: 'default',
-  }), { windowId: 7, tabId: 22, tabCount: 2 });
-  // This window already shows part of the Space: switch here as usual.
-  assert.equal(spaceHostWindowForActivation({
-    tabs: [{ id: 23, groupId: -1 }],
-    otherWindowTabs,
-    state,
-    spaceId: 'default',
-  }), null);
-  assert.equal(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state, spaceId: 'personal' }), null);
-  assert.equal(spaceHostWindowForActivation({ tabs: [], otherWindowTabs, state }), null);
-  assert.equal(spaceHostWindowForActivation(), null);
-  // A Space tab whose window is unknown hosts nothing.
-  assert.equal(spaceHostWindowForActivation({
-    tabs: [],
-    otherWindowTabs: [{ id: 21, url: 'https://page.test/' }],
-    state,
-    spaceId: 'default',
-  }), null);
-  assert.equal(spaceHostWindowForActivation({ tabs: null, otherWindowTabs: null, state: null, spaceId: 'default' }), null);
-  // Tabs without a window position still pick the first one given.
-  assert.deepEqual(spaceHostWindowForActivation({
-    tabs: [{ id: null }],
-    otherWindowTabs: [null, { id: 21, windowId: 7 }, { id: 22, windowId: 7 }],
-    state,
-    spaceId: 'default',
-  }), { windowId: 7, tabId: 21, tabCount: 2 });
-});

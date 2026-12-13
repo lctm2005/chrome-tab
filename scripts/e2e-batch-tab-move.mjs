@@ -97,46 +97,17 @@ export async function runBatchTabMoveScenarios({ client, evaluate, waitFor, drag
   return ['Shift selection moves in one grouping call', 'same-group block ordering', 'empty Tag batch', 'Ungrouped batch', 'whole-batch rollback', 'saved identities and panel names preserved', 'saved destination keeps saved rows', ...pausedChecks, ...otherWindowChecks];
 }
 
-// The side panel acts on its own window. A Space that another window already
-// shows must not be "opened" here by closing this window's tabs and listing the
-// Space as rows open elsewhere, and a reload (which wipes the session storage
-// holding each window's Space) must not hide the tabs a window already shows.
-async function runOtherWindowScenarios({ client, evaluate, waitFor, run, check, io, fixtureUrl }) {
+// A reload wipes the session storage holding each window's Space. The window
+// must keep the Space that owns the tabs it already shows, even when another
+// Space was the last one active anywhere. Opening a Space hosted by another
+// window is covered by e2e-hosted-space-switch.mjs.
+async function runOtherWindowScenarios({ client, evaluate, waitFor, run, io }) {
   if (!(await run('return extension;'))) return [];
   const spaceId = 'hosted-space';
-  const hosted = await run(
-    "const current=await chrome.tabs.getCurrent();"
-    + "const mainWindowId=current?current.windowId:(await chrome.windows.getLastFocused({windowTypes:['normal']})).id;"
-    + "const other=await chrome.windows.create({url:'about:blank',focused:false});"
-    + "const tab=await chrome.tabs.create({url:" + JSON.stringify(`${fixtureUrl || 'https://example.com/batch'}?hosted=1`) + ",windowId:other.id,active:true});"
-    // Seat the tab in a Space of its own with a binding, so the created event
-    // and the panel's adoption leave its ownership alone.
-    + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{"
-    + "const state=await read();"
-    + "if(!state.spaces.some(space=>space.id===" + JSON.stringify(spaceId) + ")) state.spaces.push({id:" + JSON.stringify(spaceId) + ",name:'Hosted Elsewhere',icon:'H',color:'green'});"
-    + "state.tabSpaces[tab.id]=" + JSON.stringify(spaceId) + ";"
-    + "state.tabLifecycle[tab.id]={tabId:tab.id,snapshotTabId:'tab:hosted-other-window',snapshotGroupId:'group:hosted-other-window',spaceId:" + JSON.stringify(spaceId) + ",url:tab.url,title:tab.title,panelTitle:'',windowId:other.id,groupId:-1,index:tab.index,pinned:false,provisional:true,trackingMode:'live',sessionId:state.browserSessionId};"
-    + "await write(state);});"
-    + "return {mainWindowId,before:(await chrome.tabs.query({windowId:mainWindowId})).map(tab=>tab.id).sort(),otherId:other.id,tabId:tab.id};"
-  );
-  await client.send('Page.reload', { ignoreCache: true });
-  await waitFor(client, "document.documentElement.dataset.initialized==='true'", 15000);
-  await check("const state=await read();return document.querySelector('.space[data-space-id=" + JSON.stringify(spaceId) + "]') && state.tabSpaces?.[" + hosted.tabId + "]===" + JSON.stringify(spaceId) + " ? true : null;");
-  // The status line is cleared by the next refresh, so record it as it appears.
-  await run("window.__spaceStatuses=[];new MutationObserver(()=>{const text=document.querySelector('#syncStatus')?.textContent||'';if(text)window.__spaceStatuses.push(text);}).observe(document.querySelector('#syncStatus'),{childList:true,characterData:true,subtree:true});document.querySelector('.space[data-space-id=" + JSON.stringify(spaceId) + "]').click();return true;");
-  const jumped = await check("return window.__spaceStatuses.length>0 ? {statuses:window.__spaceStatuses} : null;");
-  // A regular switch would still be closing tabs and opening a New Tab here.
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const settled = await run("const after=(await chrome.tabs.query({windowId:" + hosted.mainWindowId + "})).map(tab=>tab.id).sort();return {after,active:document.querySelector('#activeSpaceName')?.textContent||''};");
-  assert.ok(jumped.statuses.some((text) => text.includes('open in another window')), JSON.stringify(jumped.statuses));
-  assert.deepEqual(settled.after, hosted.before);
-  assert.equal(settled.active, 'Default');
-  await run("await chrome.windows.remove(" + hosted.otherId + ");const current=await chrome.tabs.getCurrent();if(current) await chrome.windows.update(current.windowId,{focused:true});return true;");
-  // chrome.storage.session is wiped on reload: the window keeps the Space that owns its open tabs.
-  await evaluate(client, "(async()=>{" + io + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{const state=await read();state.activeSpaceId=" + JSON.stringify(spaceId) + ";await write(state);await chrome.storage.session.remove('spaceTabsWindowState');});return true;})()");
+  await evaluate(client, "(async()=>{" + io + "await navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},async()=>{const state=await read();if(!state.spaces.some(space=>space.id===" + JSON.stringify(spaceId) + ")) state.spaces.push({id:" + JSON.stringify(spaceId) + ",name:'Hosted Elsewhere',icon:'H',color:'green'});state.activeSpaceId=" + JSON.stringify(spaceId) + ";await write(state);await chrome.storage.session.remove('spaceTabsWindowState');});return true;})()");
   await client.send('Page.reload', { ignoreCache: true });
   await waitFor(client, "document.querySelector('#activeSpaceName')?.textContent==='Default'", 15000);
-  return ['Space hosted by another window opens there without touching this window', 'reload keeps the Space that owns the open tabs'];
+  return ['reload keeps the Space that owns the open tabs'];
 }
 
 // A chrome:// page is provisional: it never gets a stored row, so its binding
