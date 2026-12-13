@@ -231,7 +231,6 @@ import {
   restoreSnapshotOwnership,
   restoreLiveSpaceOwnership,
   setLiveTabPanelTitle,
-  spaceHostWindowForActivation,
   spaceTabDeletionFingerprint,
   syncCollapsedGroupsFromChrome,
   tabBelongsToSpace as entityBelongsToSpace,
@@ -5431,49 +5430,11 @@ function preserveDormantPanelName(tab, tabId) {
   state.renamedTabs[tabId] = name;
 }
 
-// Another window already shows this Space. Close nothing here and take the
-// user there instead of presenting its tabs as rows open elsewhere.
-async function jumpToSpaceHostWindow(spaceId, options = {}) {
-  const windowBinding = options.windowBinding;
-  const loaded = await loadTabs({ adopt: false, windowBinding });
-  if (loaded === false) return false;
-  const hostWindow = spaceHostWindowForActivation({
-    tabs: tabs.filter((tab) => !isEphemeralTab(tab)),
-    otherWindowTabs: foreignLiveTabs.filter((tab) => !tab.pinned),
-    state,
-    spaceId,
-  });
-  if (!hostWindow) return false;
-  const spaceName = state.spaces.find((item) => item.id === spaceId)?.name || 'Space';
-  // The hosting window's panel shows whichever Space is remembered for it.
-  const nextWindowSpaceState = rememberActiveSpaceForWindow(
-    windowSpaceState,
-    hostWindow.windowId,
-    spaceId,
-    state.spaces,
-  );
-  await windowStateSet({ [WINDOW_STATE_KEY]: nextWindowSpaceState });
-  windowSpaceState = nextWindowSpaceState;
-  const focused = await send('tabs:focus', { tabId: hostWindow.tabId }, { windowBinding });
-  // The host tab vanished on the way: fall back to a regular switch.
-  if (!focused?.tab) return false;
-  render();
-  const message = focused.focusConfirmed === false
-    ? `${spaceName} is open in another window, but Chrome could not bring that window to the front.`
-    : `${spaceName} is open in another window. Switched to that window.`;
-  setStatus(message);
-  if (workbenchMode) showStatusToast(message, 'info');
-  return true;
-}
-
 async function switchSpace(spaceId, options = {}) {
   const windowBinding = options.windowBinding || capturePanelWindowBinding();
   if (!isCurrentPanelWindowBinding(windowBinding)) return false;
   const previousSpaceId = state.activeSpaceId;
   const nextSpaceName = state.spaces.find((space) => space.id === spaceId)?.name || 'Space';
-  const jumpedToHostWindow = await jumpToSpaceHostWindow(spaceId, { windowBinding });
-  if (jumpedToHostWindow) return true;
-  if (!isCurrentPanelWindowBinding(windowBinding)) return false;
   // Add Space and fresh onboarding insert their target into memory before
   // entering this transaction. Their caller-supplied checkpoint is the only
   // state that can safely compensate an apply-then-reject storage write;
