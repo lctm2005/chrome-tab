@@ -286,6 +286,23 @@ async function waitForInSession(client, sessionId, expression, timeoutMs = 6000)
   throw new Error(`Timed out waiting for: ${expression}; ${JSON.stringify(diagnostic)}`);
 }
 
+// The smoke is one linear script, so a wait that gives up is the only report
+// of what the page was doing. Bring the page's own status along with it.
+const PAGE_STATUS_SOURCE = `(() => ({
+  visibility: document.visibilityState,
+  focused: document.hasFocus(),
+  toast: {
+    tone: document.querySelector('#workbenchToast')?.dataset.tone || '',
+    text: document.querySelector('#workbenchToast')?.textContent?.trim().slice(0, 240) || '',
+  },
+  status: document.querySelector('#syncStatus')?.textContent?.trim().slice(0, 240) || '',
+  operationRecord: {
+    hidden: document.querySelector('#operationRecord')?.hidden ?? null,
+    text: document.querySelector('#operationRecordText')?.textContent?.trim().slice(0, 240) || '',
+    undoDisabled: document.querySelector('#undoOrganizationButton')?.disabled ?? null,
+  },
+}))()`;
+
 async function waitFor(client, expression, timeoutMs = 6000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -293,7 +310,8 @@ async function waitFor(client, expression, timeoutMs = 6000) {
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`Timed out waiting for: ${expression}`);
+  const diagnostic = await evaluate(client, PAGE_STATUS_SOURCE).catch(() => null);
+  throw new Error(`Timed out waiting for: ${expression}; ${JSON.stringify(diagnostic)}`);
 }
 
 function assertNoUnlockedStateWrites(violations) {
