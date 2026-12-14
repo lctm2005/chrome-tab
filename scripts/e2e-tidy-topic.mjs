@@ -12,7 +12,11 @@ export async function runTidyTopicScenario({ client, evaluate, waitFor, click, f
   if (!aiFixture || !click) return [];
   const io = "const read=async()=>(await chrome.storage.local.get('spaceTabsState')).spaceTabsState;"
     + "const write=async(state)=>chrome.storage.local.set({spaceTabsState:state});"
-    + "const vault=async()=>(await import(chrome.runtime.getURL('src/shared/ai-vault.js'))).createAIAuthVault();";
+    + "const vault=async()=>(await import(chrome.runtime.getURL('src/shared/ai-vault.js'))).createAIAuthVault();"
+    // The panel's periodic refresh reads the workspace and writes its own copy
+    // back under the shared state lock, so a fixture that replaces the workspace
+    // outside that lock can be replaced by it.
+    + "const replaceWorkspace=async(state)=>navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},()=>write(state));";
   const run = (code) => evaluate(client, "(async()=>{" + io + code + "})()");
   const check = async (code) => {
     try { return await waitFor(client, "(async()=>{" + io + code + "})()", 15000); }
@@ -38,7 +42,7 @@ export async function runTidyTopicScenario({ client, evaluate, waitFor, click, f
   const tabId = await run(
     "const state=await read();"
     + "state.tidyRules={enabled:{'dedupe-tags':false,'dedupe-urls':false,'group-by-topic':true,'group-by-domain':false,'rename-tabs':false},texts:{}};"
-    + "await write(state);"
+    + "await replaceWorkspace(state);"
     + "const tab=await chrome.tabs.create({url:" + JSON.stringify(fixtureUrl) + ",active:false});return tab.id;"
   );
   await client.send('Page.reload', { ignoreCache: true });

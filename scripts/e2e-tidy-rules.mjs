@@ -8,7 +8,11 @@ export async function runTidyRuleScenarios({ client, evaluate, waitFor, fixtureU
   const io = "const extension=Boolean(chrome?.runtime?.id);"
     + "const read=async()=>extension?(await chrome.storage.local.get('spaceTabsState')).spaceTabsState:JSON.parse(localStorage.getItem('spaceTabsState')||'{}').spaceTabsState;"
     + "const write=async(state)=>extension?chrome.storage.local.set({spaceTabsState:state}):localStorage.setItem('spaceTabsState',JSON.stringify({spaceTabsState:state}));"
-    + "const runtimeTabs=async()=>extension?chrome.tabs.query({}):JSON.parse(sessionStorage.getItem('spaceTabsPreviewRuntime')).tabs;";
+    + "const runtimeTabs=async()=>extension?chrome.tabs.query({}):JSON.parse(sessionStorage.getItem('spaceTabsPreviewRuntime')).tabs;"
+    // The panel's periodic refresh reads the workspace and writes its own copy
+    // back under the shared state lock, so a fixture that replaces the workspace
+    // outside that lock can be replaced by it.
+    + "const replaceWorkspace=async(state)=>extension?navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},()=>write(state)):write(state);";
   const run = (code) => evaluate(client, "(async()=>{" + io + code + "})()");
   const check = async (code) => {
     try { return await waitFor(client, "(async()=>{" + io + code + "})()", 15000); }
@@ -37,7 +41,7 @@ export async function runTidyRuleScenarios({ client, evaluate, waitFor, fixtureU
     + "sessionStorage.removeItem('spaceTabsWindowState');}"
     + "state.tabSpaces=Object.fromEntries(Object.values(ids).map(id=>[id,'default']));"
     + "state.tidyRules={enabled:{'dedupe-tags':true,'dedupe-urls':true,'group-by-topic':false,'group-by-domain':true,'rename-tabs':false},texts:{}};"
-    + "await write(state);return ids;"
+    + "await replaceWorkspace(state);return ids;"
   );
   await client.send('Page.reload', { ignoreCache: true });
   await waitFor(client, "document.documentElement.dataset.initialized==='true'", 15000);

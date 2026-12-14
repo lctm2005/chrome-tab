@@ -4,7 +4,11 @@ export async function runBatchTabMoveScenarios({ client, evaluate, waitFor, drag
   const io = "const extension=Boolean(chrome?.runtime?.id);"
     + "const read=async()=>extension?(await chrome.storage.local.get('spaceTabsState')).spaceTabsState:JSON.parse(localStorage.getItem('spaceTabsState')||'{}').spaceTabsState;"
     + "const write=async(state)=>extension?chrome.storage.local.set({spaceTabsState:state}):localStorage.setItem('spaceTabsState',JSON.stringify({spaceTabsState:state}));"
-    + "const runtimeTabs=async()=>extension?chrome.tabs.query({}):JSON.parse(sessionStorage.getItem('spaceTabsPreviewRuntime')).tabs;";
+    + "const runtimeTabs=async()=>extension?chrome.tabs.query({}):JSON.parse(sessionStorage.getItem('spaceTabsPreviewRuntime')).tabs;"
+    // The panel's periodic refresh reads the workspace and writes its own copy
+    // back under the shared state lock, so a fixture that replaces the workspace
+    // outside that lock can be replaced by it.
+    + "const replaceWorkspace=async(state)=>extension?navigator.locks.request('space-tabs-shared-state',{mode:'exclusive'},()=>write(state)):write(state);";
   const run = (code) => evaluate(client, "(async()=>{" + io + code + "})()");
   const check = async (code) => {
     try { return await waitFor(client, "(async()=>{" + io + code + "})()", 15000); }
@@ -26,7 +30,7 @@ export async function runBatchTabMoveScenarios({ client, evaluate, waitFor, drag
     + "state.renamedTabs={[ids[0]]:'Batch alias'};state.tabSpaces={[ids[4]]:'default'};state.groupSpaces={[source]:'default',[target]:'default'};"
     + "state.emptyNodes={default:{'node:batch':{title:'Batch Empty',color:'purple'}}};"
     + "state.spaceSnapshots={default:{version:1,groups:[{title:'Batch Saved',snapshotGroupId:'batch-saved',color:'orange',tabs:[{title:'Saved anchor',url:'https://example.com/batch-saved',snapshotTabId:'batch-saved-row'}]}]}};"
-    + "state.collapsedGroups={'snapshot:0:default:batch-saved':false}; await write(state);return {ids,source,target};"
+    + "state.collapsedGroups={'snapshot:0:default:batch-saved':false}; await replaceWorkspace(state);return {ids,source,target};"
   );
   await check("const tabs=await runtimeTabs();return !extension || " + JSON.stringify(fixture.ids) + ".every(id=>tabs.find(tab=>tab.id===id)?.status==='complete');");
   await client.send('Page.reload', { ignoreCache: true });
