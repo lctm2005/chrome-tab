@@ -2502,24 +2502,26 @@ async function main() {
     await waitFor(client, `document.querySelector('#actionDialog')?.open &&
       document.querySelector('#actionDialogTitle')?.textContent === 'Rename Tab'`);
     await evaluate(client, `(async () => {
-      const stored = await chrome.storage.local.get('spaceTabsState');
-      const next = structuredClone(stored.spaceTabsState || {});
-      const tabKey = ${JSON.stringify(String(pinnedFixture.eligible.id))};
-      next.renamedTabs = {
-        ...(next.renamedTabs || {}),
-        [tabKey]: ${JSON.stringify(concurrentTabPanelName)},
-      };
-      const binding = next.tabLifecycle?.[tabKey];
-      if (!binding?.snapshotTabId) throw new Error('Concurrent rename fixture lost its stable tab identity.');
-      binding.panelTitle = ${JSON.stringify(concurrentTabPanelName)};
-      const snapshotRows = Object.values(next.spaceSnapshots || {}).flatMap((snapshot) =>
-        (snapshot?.groups || []).flatMap((group) => group.tabs || []))
-        .filter((tab) => tab.snapshotTabId === binding.snapshotTabId);
-      if (snapshotRows.length !== 1) {
-        throw new Error('Concurrent rename fixture must update one exact snapshot row.');
-      }
-      snapshotRows[0].panelTitle = ${JSON.stringify(concurrentTabPanelName)};
-      await chrome.storage.local.set({ spaceTabsState: next });
+      await navigator.locks.request('space-tabs-shared-state', { mode: 'exclusive' }, async () => {
+        const stored = await chrome.storage.local.get('spaceTabsState');
+        const next = structuredClone(stored.spaceTabsState || {});
+        const tabKey = ${JSON.stringify(String(pinnedFixture.eligible.id))};
+        next.renamedTabs = {
+          ...(next.renamedTabs || {}),
+          [tabKey]: ${JSON.stringify(concurrentTabPanelName)},
+        };
+        const binding = next.tabLifecycle?.[tabKey];
+        if (!binding?.snapshotTabId) throw new Error('Concurrent rename fixture lost its stable tab identity.');
+        binding.panelTitle = ${JSON.stringify(concurrentTabPanelName)};
+        const snapshotRows = Object.values(next.spaceSnapshots || {}).flatMap((snapshot) =>
+          (snapshot?.groups || []).flatMap((group) => group.tabs || []))
+          .filter((tab) => tab.snapshotTabId === binding.snapshotTabId);
+        if (snapshotRows.length !== 1) {
+          throw new Error('Concurrent rename fixture must update one exact snapshot row.');
+        }
+        snapshotRows[0].panelTitle = ${JSON.stringify(concurrentTabPanelName)};
+        await chrome.storage.local.set({ spaceTabsState: next });
+      });
       document.querySelector('#actionDialogInput').value = ${JSON.stringify(staleTabPanelName)};
       document.querySelector('#actionDialogConfirm').click();
     })()`);
