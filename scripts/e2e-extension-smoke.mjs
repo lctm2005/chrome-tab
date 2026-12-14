@@ -1,4 +1,8 @@
 import { runFlatTagScenarios } from './e2e-flat-tags.mjs';
+import {
+  describeUnlockedStateWrites,
+  startStateLockGuard,
+} from './e2e-state-lock-guard.mjs';
 import { spawn } from 'node:child_process';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -290,6 +294,11 @@ async function waitFor(client, expression, timeoutMs = 6000) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`Timed out waiting for: ${expression}`);
+}
+
+function assertNoUnlockedStateWrites(violations) {
+  if (violations.length === 0) return;
+  throw new Error(`Test code wrote the workspace without the shared state lock:\n${describeUnlockedStateWrites(violations)}`);
 }
 
 // Expanding a folded dormant Tag now restores its tabs (collapse-bound
@@ -1624,6 +1633,7 @@ async function main() {
   const coverageSessions = [];
   let coverageCollected = false;
   let primaryRunError = null;
+  let stateLockGuard = null;
   try {
     progress('starting isolated Chrome with a DevTools pipe');
     chrome = await startChromeWithPipe();
@@ -1676,6 +1686,14 @@ async function main() {
     }
     const attachedWorkbenchUrl = await evaluate(client, 'location.href');
     progress(`attached Workbench URL: ${attachedWorkbenchUrl}`);
+    // A fixture write of the workspace key that does not hold the shared state
+    // lock can land inside the panel's periodic refresh and be replaced by it.
+    // Start the page over so the guard is in place from its first document.
+    stateLockGuard = await startStateLockGuard({ client, sessionId: workbenchSessionId });
+    if (String(attachedWorkbenchUrl).startsWith(workbenchUrl)) {
+      await client.send('Page.reload', { ignoreCache: true });
+      await waitFor(client, "document.documentElement?.dataset.initialized === 'true'", 15000);
+    }
     if (!String(attachedWorkbenchUrl).startsWith(workbenchUrl)) {
       await client.send('Page.navigate', { url: workbenchUrl });
     }
@@ -1689,10 +1707,12 @@ async function main() {
 
     if (process.env.E2E_FLAT_TAGS_ONLY === '1') {
       await waitFor(client, "document.documentElement.dataset.initialized === 'true'", 15000);
-      console.log(JSON.stringify(await runFlatTagScenarios({
+      const result = await runFlatTagScenarios({
         client, evaluate, waitFor, drag: dragElementThroughUI, click: clickElementWithCDP,
         fixtureUrl: askFixtureServer.sourceAlphaUrl, aiFixture: askFixtureServer,
-      }), null, 2));
+      });
+      assertNoUnlockedStateWrites(stateLockGuard.violations);
+      console.log(JSON.stringify(result, null, 2));
       return;
     }
 
@@ -22782,6 +22802,11 @@ ${error.message}`);
       record('Flat Tags upgrade and independent actions', false, error.stack || error.message);
     }
 
+    record(
+      'Test code holds the shared state lock for every workspace write',
+      stateLockGuard.violations.length === 0,
+      describeUnlockedStateWrites(stateLockGuard.violations),
+    );
     const failures = results.filter((result) => !result.ok);
     let coverage;
     let coverageOutputPath = '';
@@ -22844,6 +22869,10 @@ ${error.message}`);
     if (coverageCollectionError) throw coverageCollectionError;
     if (coverageGateError) throw coverageGateError;
   } catch (error) {
+    // A fixture that the panel's refresh replaced leaves no trace of its own.
+    if (stateLockGuard?.violations.length && !String(error.message).startsWith('Test code wrote the workspace')) {
+      console.error(`Test code wrote the workspace without the shared state lock:\n${describeUnlockedStateWrites(stateLockGuard.violations)}`);
+    }
     primaryRunError = error;
     throw error;
   } finally {
