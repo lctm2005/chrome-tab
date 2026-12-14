@@ -1536,6 +1536,9 @@ test('Chrome group mutations and Auto Group Undo rollback browser side effects b
   assert.match(source, /async function materializeEmptyNodeWithTab\([\s\S]*runChromeGroupMutationTransaction[\s\S]*captureChromeGroupMutationRollback\(\)/);
   assert.match(source, /async function reorderTab\([\s\S]*targetNeedsBatchMaterialization[\s\S]*captureTabGroupMembership[\s\S]*runChromeGroupMutationTransaction[\s\S]*checkpoint: \(\) => saveState\(\{ persistWindowState: false \}\)/);
   assert.match(source, /planMixedTabDropOrder\(\{[\s\S]*targetTabs: targetGroup\.tabs,[\s\S]*beforeTab,[\s\S]*dropPlan\.status === 'stale'[\s\S]*projectSnapshotTabOrder\([\s\S]*dropPlan\.visibleTabs[\s\S]*anchorTabId: dropPlan\.anchorTabId,[\s\S]*edge: dropPlan\.edge/);
+  // A Tag of only open tabs has a saved group as well. Without the second
+  // trigger the dropped row is appended at the end until the next refresh.
+  assert.match(source, /async function reorderTab\([\s\S]*?targetGroup\.tabs\.some\(\(item\) => item\.dormant\) \|\|\s*findDormantSnapshotGroupIndex\(snapshot, targetGroup\) >= 0\) \{[\s\S]*?projectSnapshotTabOrder\(/);
   assert.match(source, /if \(\(!tab\.dormant[\s\S]*\|\| tab\.dormant\) \{[\s\S]*dropTabBefore\(event, tab, groupKey\)/);
   assert.match(source, /import \{ planMixedTabBatchDropOrder, planMixedTabDropOrder, tabOrderAfterDuplicate \} from '\.\/src\/shared\/tab-move\.js'/);
   assert.match(source, /projectSnapshotTabOrder,[\s\S]*projectSnapshotTabsRemoval/);
