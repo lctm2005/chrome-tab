@@ -19366,7 +19366,14 @@ ${error.message}`);
               panelTitle: ${JSON.stringify(multiSelectMoveBefore)}[index].panelTitle,
             })) &&
           captured.liveTabs.every((tab, index) =>
-            tab?.title === ${JSON.stringify(multiSelectMoveBefore)}[index].title) ? captured : null;
+            tab?.title === ${JSON.stringify(multiSelectMoveBefore)}[index].title) &&
+          // The move saves, opens the destination Space, and only then reports
+          // success. Until that last refresh ends, the toast is still the one
+          // the previous scenario left behind.
+          captured.toast === ${JSON.stringify(
+            `Moved ${multiSelectMoveIds.length} selected tabs to ${lifecycleSpace.name}.`,
+          )} &&
+          captured.toastTone === 'success' ? captured : null;
       })()`, 20000);
     } catch (error) {
       const diagnostic = await evaluate(client, `(${captureMultiSelectMoveState})()`);
