@@ -7261,8 +7261,13 @@ async function reorderTab(tabId, targetGroupKey, beforeTab, options = {}) {
       }
       spaceTabOrder[targetOrderKey] = dropPlan.order;
 
-      if (targetGroup.tabs.some((item) => item.dormant)) {
-        const snapshot = activeSpaceSnapshot();
+      // The removal above takes a dropped tab's own saved row with it, so the
+      // projection seats that row where the drop shows it. Without it a Tag
+      // of only open tabs left the row to the next refresh, which appends it
+      // at the end. The batch drop below projects on the same condition.
+      const snapshot = activeSpaceSnapshot();
+      if (targetGroup.tabs.some((item) => item.dormant) ||
+          findDormantSnapshotGroupIndex(snapshot, targetGroup) >= 0) {
         const nextSnapshot = projectSnapshotTabOrder(
           snapshot,
           targetGroup,
