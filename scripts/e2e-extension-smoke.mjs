@@ -22277,6 +22277,11 @@ ${error.message}`);
       JSON.stringify({ foreignSafetyReady, foreignFolderMenuState }),
     );
     await evaluate(client, `document.body.click()`);
+    // Only an active application can bring a window to the front, and a real
+    // click on the panel makes Chrome active by itself. Page.bringToFront
+    // stands in for that: macOS keeps a background Chrome in the back.
+    await client.send('Page.bringToFront');
+    await waitFor(client, `document.visibilityState === 'visible'`, 15000);
     await clickForeignSafetyAction('focus');
     const foreignFocusState = await waitFor(client, `(async () => {
       const fixture = ${JSON.stringify(foreignSafetyFixture)};
